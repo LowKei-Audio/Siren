@@ -1,7 +1,9 @@
 #pragma once
-// Standalone only: the audition strip. Drop an audio file anywhere on the
-// window (or press LOAD) and Siren plays it as its input, looping, so you
-// can hear every effect without a DAW or a microphone.
+// Standalone only: two audition strips. VOCAL plays a sung (or rapped) file
+// as Siren's input; BEAT plays an instrumental into the sidechain (and the
+// output), so Beat mode can be heard without a DAW or a microphone. Drop a
+// file on the window: it goes to the vocal strip, or to the beat strip when
+// dropped on the right half.
 
 #include "Controls.h"
 #include "Audition/AuditionPlayer.h"
@@ -11,7 +13,7 @@ namespace siren::ui
 class AuditionStrip : public juce::Component
 {
 public:
-    explicit AuditionStrip (AuditionPlayer& player);
+    AuditionStrip (AuditionPlayer& player, const juce::String& role, juce::Colour accent);
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -21,9 +23,11 @@ public:
 
 private:
     AuditionPlayer& player;
+    juce::String role;
+    juce::Colour accent;
     juce::TextButton loadButton { "LOAD" }, playButton { "PLAY" }, loopButton { "LOOP" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;
-    juce::Rectangle<float> info;
+    juce::Rectangle<float> info, tag;
 };
 } // namespace siren::ui

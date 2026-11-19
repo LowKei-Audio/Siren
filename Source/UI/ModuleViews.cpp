@@ -5,8 +5,7 @@ namespace siren::ui
 {
 namespace
 {
-    const juce::Colour kScreenText { 0xffd9f3f0 }, kScreenDim { 0xffa9c4c8 }, kGrid { 0xff15282f };
-    const juce::Colour kFoam { 0xff7ff0d6 }, kSpray { 0xff8fd0ff }, kLantern { 0xffffb45c };
+    const juce::Colour kScreenText { 0xffeae6ff }, kScreenDim { 0xffb7b2d6 }, kGrid { 0xff1a1830 };
 }
 
 // --- ChoiceGrid -------------------------------------------------------------------------------
@@ -83,251 +82,158 @@ void ChoiceGrid::paint (juce::Graphics& g)
     g.drawFittedText (blurbs[current], r, juce::Justification::centred, 2);
 }
 
-// --- RhythmGrid -------------------------------------------------------------------------------
-RhythmGrid::RhythmGrid (ParamContext& c, const Telemetry& t) : ctx (c), tm (t)
+// --- ChordRibbon ------------------------------------------------------------------------------
+void ChordRibbon::paint (juce::Graphics& g)
 {
-    for (int k = 0; k < kMaxSteps; ++k)
-        if (auto* p = ctx.param (pid::step (k)))
-            attachments.push_back (std::make_unique<juce::ParameterAttachment> (*p, [this] (float) { repaint(); }));
-    if (auto* p = ctx.param (pid::length))
-        attachments.push_back (std::make_unique<juce::ParameterAttachment> (*p, [this] (float) { repaint(); }));
-    setTitle ("Rhythm steps");
-    setDescription ("Sixteen echo steps. Click a step to cycle Off, Soft and On.");
-    setTooltip ("Click: Off > Soft > On  |  Right-click: MIDI learn  |  Steps play in Rhythm mode");
-}
+    auto r = getLocalBounds().toFloat();
+    Theme::get().drawScreen (g, r);
+    r = r.reduced (12.0f, 6.0f);
 
-RhythmGrid::~RhythmGrid() = default;
+    static const char* sources[] = { "", "HEARD IN THE BEAT", "FROM THE CHORD MAP", "FROM MIDI", "FROM THE KEY" };
+    const auto follow = (Follow) tm.follow;
+    const bool chordMode = follow == Follow::Beat || follow == Follow::MidiChord;
 
-juce::Rectangle<float> RhythmGrid::cell (int k) const
-{
-    const int perRow = kMaxSteps / rows;
-    const auto r = getLocalBounds().toFloat();
-    const float w = r.getWidth() / (float) perRow, h = r.getHeight() / (float) rows;
-    return juce::Rectangle<float> (r.getX() + (float) (k % perRow) * w, r.getY() + (float) (k / perRow) * h, w, h).reduced (2.5f);
-}
+    // Big chord name (or the mode when there is no chord to show), flashing briefly on a change.
+    const float flash = juce::jlimit (0.0f, 1.0f, 1.0f - (float) (tm.time - tm.chordChangedAt) * 3.0f);
+    juce::String big;
+    if (follow == Follow::Fixed) big = "FIXED";
+    else if (follow == Follow::MidiNotes) big = "MIDI";
+    else if (follow == Follow::Key || tm.chord <= 0) big = tm.key >= 0 ? juce::String (noteName (keyRoot (tm.key))) + (keyMinor (tm.key) ? "m" : "") : "-";
+    else big = chordName (tm.chord);
+    auto left = r.removeFromLeft (juce::jmin (150.0f, r.getWidth() * 0.32f));
+    g.setColour (kScreenText.interpolatedWith (juce::Colour (0xff59f0d2), 0.45f + 0.55f * flash));
+    g.setFont (Theme::titleFont (juce::jmin (34.0f, left.getHeight() * 0.8f)));
+    g.drawFittedText (big, left.toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
 
-int RhythmGrid::stepAt (juce::Point<float> p) const
-{
-    for (int k = 0; k < kMaxSteps; ++k) if (cell (k).expanded (2.5f).contains (p)) return k;
-    return -1;
-}
+    // Source, key and tuning.
+    auto lines = r;
+    const float lh = lines.getHeight() / 2.0f;
+    auto top = lines.removeFromTop (lh), bottom = lines;
+    g.setFont (Theme::labelFont (11.5f));
+    juce::String what;
+    if (follow == Follow::Fixed) what = "PARALLEL SHIFTS (EACH VOICE'S SHIFT)";
+    else if (follow == Follow::MidiNotes) what = tm.chordSource == (int) ChordSource::Midi ? "SINGING THE NOTES YOU HOLD" : "HOLD MIDI NOTES TO SING THEM";
+    else if (follow == Follow::Key) what = "SCALE STEPS IN THE KEY";
+    else what = juce::String (sources[juce::jlimit (0, 4, tm.chordSource)]);
+    g.setColour (kScreenText);
+    g.drawText (what, top, juce::Justification::centredLeft);
 
-void RhythmGrid::mouseDown (const juce::MouseEvent& e)
-{
-    const int k = stepAt (e.position);
-    if (k < 0) return;
-    if (e.mods.isPopupMenu()) { paramMenu (ctx, pid::step (k), this); return; }
-    auto* p = ctx.param (pid::step (k));
-    const int now = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
-    p->beginChangeGesture();
-    p->setValueNotifyingHost (p->convertTo0to1 ((float) ((now + 1) % 3)));
-    p->endChangeGesture();
-}
-
-void RhythmGrid::paint (juce::Graphics& g)
-{
-    const auto& p = pal();
-    auto* lenP = ctx.param (pid::length);
-    const int len = juce::roundToInt (lenP->convertFrom0to1 (lenP->getValue()));
-    const int playing = tm.step >= 0.0f && tm.echo > 1.0e-3f ? (int) tm.step : -1;
-    const int learning = ctx.midi.learningParam();
-    for (int k = 0; k < kMaxSteps; ++k)
+    juce::String info;
+    if (follow == Follow::Beat && ! tm.sideSignal)
+        info = tm.sideConnected ? "No sound on the sidechain yet: play the beat"
+                                : "Route your beat into Siren's sidechain (using the key meanwhile)";
+    else if (follow == Follow::MidiChord && tm.chordSource != (int) ChordSource::Midi)
+        info = "Hold a chord on MIDI (using the key meanwhile)";
+    else
     {
-        auto* sp = ctx.param (pid::step (k));
-        const int state = juce::roundToInt (sp->convertFrom0to1 (sp->getValue()));
-        const auto c = cell (k);
-        const bool active = k < len;
-        g.setColour (p.screen);
-        g.fillRoundedRectangle (c, 4.0f);
-        if (state > 0)
-        {
-            const float a = (state == 2 ? 0.95f : 0.45f) * (active ? 1.0f : 0.25f);
-            g.setColour (p.teal.withAlpha (a));
-            g.fillRoundedRectangle (state == 2 ? c.reduced (2.0f) : c.reduced (2.0f).withTrimmedTop (c.getHeight() * 0.45f), 3.0f);
-        }
-        g.setColour (k == playing && active ? kLantern : (active ? p.panelEdge : p.panelEdge.withAlpha (0.4f)));
-        g.drawRoundedRectangle (c, 4.0f, k == playing && active ? 2.0f : 1.0f);
-        if (learning >= 0 && learning == ctx.indexOf (pid::step (k)))
-        {
-            g.setColour (p.gold);
-            g.drawRoundedRectangle (c.reduced (1.0f), 4.0f, 2.0f);
-        }
-        g.setColour (state == 2 && active ? juce::Colour (0xff061014) : kScreenDim.withAlpha (active ? 1.0f : 0.5f));
-        g.setFont (Theme::labelFont (9.5f));
-        g.drawText (juce::String (k + 1), c.reduced (2.0f, 1.0f), juce::Justification::topLeft);
+        info = "KEY " + juce::String (keyName (tm.key)).toUpperCase();
+        if (follow == Follow::Beat && std::abs (tm.tuningCents) >= 3.0f)
+            info << "   |   BEAT TUNED " << (tm.tuningCents > 0.0f ? "+" : "") << juce::String (juce::roundToInt (tm.tuningCents)) << " CENTS";
+        if (follow == Follow::Beat && tm.chordSource == (int) ChordSource::Map && tm.liveChord > 0 && tm.liveChord != tm.chord)
+            info << "   |   HEARING " << juce::String (chordName (tm.liveChord));
     }
+    g.setColour (chordMode && ! tm.sideSignal && follow == Follow::Beat ? juce::Colour (0xffffc46b) : kScreenDim);
+    g.setFont (Theme::labelFont (11.0f));
+    g.drawFittedText (info, bottom.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 }
 
-// --- LevelScope --------------------------------------------------------------------------------
-void LevelScope::paint (juce::Graphics& g)
+// --- ChordMapLane ------------------------------------------------------------------------------
+void ChordMapLane::paint (juce::Graphics& g)
 {
-    Theme::get().drawScreen (g, getLocalBounds().toFloat());
-    auto pr = getLocalBounds().toFloat().reduced (6.0f, 6.0f);
-    auto yFor = [&] (float db) { return pr.getBottom() - pr.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 66.0f) / 66.0f); };
-    g.setColour (kGrid);
-    for (float db : { -12.0f, -24.0f, -36.0f, -48.0f }) g.drawHorizontalLine ((int) yFor (db), pr.getX(), pr.getRight());
+    auto r = getLocalBounds().toFloat();
+    Theme::get().drawScreen (g, r);
+    r = r.reduced (6.0f, 4.0f);
+    const auto& p = pal();
 
-    auto trace = [&] (const std::array<float, Telemetry::kHistory>& h, juce::Colour c, bool fill)
+    // Four bars either side of the vocal's song position (4/4 assumed for the bar lines).
+    constexpr double kBeatsShown = 32.0;
+    const double centre = tm.ppq;
+    const double start = centre - kBeatsShown * 0.5;
+    const float pxPerBeat = r.getWidth() / (float) kBeatsShown;
+    auto xOf = [&] (double ppq) { return r.getX() + (float) (ppq - start) * pxPerBeat; };
+
+    // Bar lines.
+    g.setColour (kGrid.brighter (0.4f));
+    for (double b = std::ceil (start / 4.0) * 4.0; b < start + kBeatsShown; b += 4.0)
+        if (b >= 0.0) g.drawVerticalLine ((int) xOf (b), r.getY(), r.getBottom());
+
+    // Learned chords: one block per run of equal slots, named at its start.
+    const int s0 = juce::jmax (0, (int) std::floor (start * ChordMap::kSlotsPerBeat));
+    const int s1 = (int) std::ceil ((start + kBeatsShown) * ChordMap::kSlotsPerBeat);
+    int runStart = s0, runChord = map.chordAtSlot (s0);
+    g.setFont (Theme::labelFont (11.0f));
+    auto flush = [&] (int endSlot)
     {
-        juce::Path path;
-        for (int i = 0; i < Telemetry::kHistory; ++i)
+        if (runChord <= 0) return;
+        const float x0 = xOf ((double) runStart / ChordMap::kSlotsPerBeat), x1 = xOf ((double) endSlot / ChordMap::kSlotsPerBeat);
+        auto box = juce::Rectangle<float> (x0, r.getY() + 3.0f, juce::jmax (1.0f, x1 - x0 - 1.0f), r.getHeight() - 6.0f).getIntersection (r);
+        if (box.getWidth() <= 0.0f) return;
+        const auto col = chordIsMinor (runChord) ? p.magenta : p.teal;
+        g.setColour (col.withAlpha (0.28f));
+        g.fillRoundedRectangle (box, 3.0f);
+        g.setColour (col.withAlpha (0.8f));
+        g.drawRoundedRectangle (box, 3.0f, 1.0f);
+        if (box.getWidth() > 18.0f)
         {
-            const float x = pr.getX() + pr.getWidth() * (float) i / (float) (Telemetry::kHistory - 1);
-            if (i == 0) path.startNewSubPath (x, yFor (h[(size_t) i])); else path.lineTo (x, yFor (h[(size_t) i]));
+            g.setColour (kScreenText);
+            g.drawText (chordName (runChord), box.reduced (4.0f, 0.0f), juce::Justification::centredLeft, true);
         }
-        if (fill)
-        {
-            juce::Path f (path);
-            f.lineTo (pr.getRight(), pr.getBottom());
-            f.lineTo (pr.getX(), pr.getBottom());
-            f.closeSubPath();
-            g.setColour (c.withAlpha (0.18f));
-            g.fillPath (f);
-        }
-        g.setColour (c);
-        g.strokePath (path, juce::PathStrokeType (1.4f));
     };
-    trace (tm.inHistory, kLantern.withAlpha (0.8f), false);
-    trace (tm.history, kFoam, true);
-    g.setColour (kScreenDim);
-    g.setFont (Theme::labelFont (9.5f));
-    auto top = pr.reduced (4.0f, 1.0f).removeFromTop (12.0f);
-    g.drawText ("INPUT", top, juce::Justification::topLeft);
-    g.setColour (kFoam);
-    g.drawText ("ECHO + WASH  (LAST 4 S)", top, juce::Justification::topRight);
-}
-
-// --- DynamicsMeter ------------------------------------------------------------------------------
-void DynamicsMeter::paint (juce::Graphics& g)
-{
-    Theme::get().drawScreen (g, getLocalBounds().toFloat());
-    auto r = getLocalBounds().toFloat().reduced (8.0f, 6.0f);
-    g.setFont (Theme::labelFont (9.5f));
-    const float rowH = r.getHeight() / 4.0f;   // four equal rows
-    auto row = [&] (const juce::String& name, float amount, juce::Colour c, const juce::String& value)
+    for (int s = s0 + 1; s <= s1; ++s)
     {
-        auto line = r.removeFromTop (rowH).reduced (0.0f, 3.0f);
-        g.setColour (kScreenText);
-        g.drawText (name, line.removeFromLeft (72.0f), juce::Justification::centredLeft);
-        auto val = line.removeFromRight (52.0f);
-        g.setColour (kGrid);
-        g.fillRect (line);
-        g.setColour (c);
-        g.fillRect (line.withWidth (line.getWidth() * juce::jlimit (0.0f, 1.0f, amount)));
+        const int c = map.chordAtSlot (s);
+        if (c != runChord || s == s1) { flush (s); runStart = s; runChord = c; }
+    }
+
+    // Playhead.
+    const float px = xOf (centre);
+    g.setColour (tm.playing ? juce::Colour (0xffffc46b) : kScreenDim);
+    g.fillRect (px - 1.0f, r.getY(), 2.0f, r.getHeight());
+
+    if (tm.mapSlots == 0)
+    {
         g.setColour (kScreenDim);
-        g.drawText (value, val, juce::Justification::centredRight);
-    };
-    auto dbText = [] (float db) { return db > -0.05f ? juce::String ("0 dB") : juce::String (db, 1) + " dB"; };
-    // Whole decibels (juce::String (x, 0) means "default precision", not zero decimals).
-    row ("ECHO DUCK", -tm.duckEchoDb / 24.0f, kFoam, dbText (tm.duckEchoDb));
-    row ("WASH DUCK", -tm.duckWashDb / 24.0f, kSpray, dbText (tm.duckWashDb));
-    const float ut = 20.0f * std::log10 (std::max (1.0e-5f, tm.undertow));
-    row ("UNDERTOW", (ut + 60.0f) / 60.0f, kSpray, tm.undertow > 1.0e-5f ? juce::String (juce::roundToInt (ut)) + " dB" : juce::String ("off"));
-    row ("HEAT SHIELD", -tm.shieldDb / 12.0f, kLantern, dbText (tm.shieldDb));
-}
-
-// --- Pads ----------------------------------------------------------------------------------------
-juce::String PerformancePad::nameOf (int pad)
-{
-    static const juce::StringArray names { "FREEZE", "THROW", "DUB", "TAPE STOP" };
-    return names[juce::jlimit (0, 3, pad)];
-}
-
-juce::String PerformancePad::hintOf (int pad)
-{
-    static const juce::StringArray hints { "Hold echo and wash", "Send burst", "Feedback takes off", "Slow the tape" };
-    return hints[juce::jlimit (0, 3, pad)];
-}
-
-juce::Colour PerformancePad::colourOf (int pad)
-{
-    switch (pad)
-    {
-        case PadFreeze: return juce::Colour (0xffd8f4ff);
-        case PadThrow:  return kLantern;
-        case PadDub:    return kFoam;
-        default:        return kSpray;
+        g.setFont (Theme::labelFont (11.0f));
+        g.drawText ((Follow) tm.follow == Follow::Beat ? "Play the song: Siren writes the chords it hears here, then reads them ahead"
+                                                       : "The Chord Map is used in Beat mode",
+                    r, juce::Justification::centred);
     }
 }
 
-PerformancePad::PerformancePad (ParamContext& c, const Telemetry& t, int padIndex) : ctx (c), tm (t), index (padIndex)
-{
-    if (auto* p = ctx.param (pid::pad (index)))
-        attachment = std::make_unique<juce::ParameterAttachment> (*p, [this] (float) { repaint(); });
-    setTitle (nameOf (index) + " pad");
-    setDescription ("Hold to engage. " + hintOf (index) + ". MIDI note " + juce::String (36 + index) + ".");
-    setTooltip ("Hold: " + hintOf (index) + "  |  MIDI note " + juce::String (36 + index) + "  |  Right-click: MIDI learn");
-}
-
-PerformancePad::~PerformancePad() = default;
-
-void PerformancePad::paint (juce::Graphics& g)
+// --- MeterStrip --------------------------------------------------------------------------------
+void MeterStrip::paint (juce::Graphics& g)
 {
     const auto& p = pal();
-    const auto r = getLocalBounds().toFloat().reduced (3.0f);
-    const auto col = colourOf (index);
-    const float level = juce::jmax (tm.pads[(size_t) index], held ? 1.0f : 0.0f);
-
-    g.setColour (p.screen);
-    g.fillRoundedRectangle (r, 8.0f);
-    if (level > 0.01f)
+    auto r = getLocalBounds().toFloat();
+    const float rowH = r.getHeight() / 5.0f;
+    auto meter = [&] (const juce::String& label, float db, juce::Colour c)
     {
-        g.setGradientFill (juce::ColourGradient (col.withAlpha (0.85f * level), r.getCentreX(), r.getCentreY(),
-                                                 col.withAlpha (0.15f * level), r.getX(), r.getY(), true));
-        g.fillRoundedRectangle (r, 8.0f);
-    }
-    g.setColour (level > 0.01f ? col : (hovered ? col.withAlpha (0.8f) : p.panelEdge));
-    g.drawRoundedRectangle (r, 8.0f, level > 0.01f ? 2.0f : 1.2f);
-
-    const int learning = ctx.midi.learningParam();
-    if (learning >= 0 && learning == ctx.indexOf (pid::pad (index)))
+        auto row = r.removeFromTop (rowH).reduced (0.0f, 2.0f);
+        g.setColour (p.textDim);
+        g.setFont (Theme::labelFont (10.5f));
+        g.drawText (label, row.removeFromLeft (46.0f), juce::Justification::centredLeft);
+        Theme::get().drawScreen (g, row);
+        auto bar = row.reduced (2.0f);
+        g.setColour (c);
+        g.fillRect (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f)));
+    };
+    auto reduction = [&] (const juce::String& label, float db, juce::Colour c)
     {
-        g.setColour (p.gold);
-        g.drawRoundedRectangle (r.reduced (3.0f), 6.0f, 2.0f);
-    }
-
-    // Labels sit on the dark pad: light text when idle, dark text on a bright lit pad.
-    const bool lit = level > 0.55f;
-    const auto text = lit ? juce::Colour (0xff061014) : juce::Colour (0xffeefcfb);
-    auto t = r.reduced (6.0f, 4.0f);
-    g.setColour (text);
-    g.setFont (Theme::titleFont (juce::jmin (15.0f, r.getHeight() * 0.26f)));
-    g.drawFittedText (nameOf (index), t.removeFromTop (t.getHeight() * 0.55f).toNearestInt(), juce::Justification::centredBottom, 1);
-    g.setColour (text.withAlpha (0.85f));
-    g.setFont (Theme::labelFont (juce::jmin (10.5f, r.getHeight() * 0.18f)));
-    g.drawFittedText (hintOf (index), t.toNearestInt(), juce::Justification::centredTop, 1);
+        auto row = r.removeFromTop (rowH).reduced (0.0f, 2.0f);
+        g.setColour (p.textDim);
+        g.setFont (Theme::labelFont (10.5f));
+        g.drawText (label, row.removeFromLeft (46.0f), juce::Justification::centredLeft);
+        Theme::get().drawScreen (g, row);
+        auto bar = row.reduced (2.0f);
+        const float w = bar.getWidth() * juce::jlimit (0.0f, 1.0f, -db / 18.0f);
+        g.setColour (c);
+        g.fillRect (bar.withX (bar.getRight() - w).withWidth (w));
+    };
+    meter ("VOCAL", tm.inDb, p.teal);
+    meter ("BEAT", tm.sideDb, p.violet);
+    meter ("OUT", tm.outDb, p.gold);
+    reduction ("GLUE", tm.glueDb, p.fire);
+    reduction ("SHIELD", tm.shieldDb, p.red);
 }
 
-void PerformancePad::mouseDown (const juce::MouseEvent& e)
-{
-    if (e.mods.isPopupMenu()) { paramMenu (ctx, pid::pad (index), this); return; }
-    held = true;
-    if (attachment != nullptr) { attachment->beginGesture(); attachment->setValueAsPartOfGesture (1.0f); }
-    repaint();
-}
-
-void PerformancePad::mouseUp (const juce::MouseEvent& e)
-{
-    if (e.mods.isPopupMenu() || ! held) return;
-    held = false;
-    if (attachment != nullptr) { attachment->setValueAsPartOfGesture (0.0f); attachment->endGesture(); }
-    repaint();
-}
-
-PadRow::PadRow (ParamContext& ctx, const Telemetry& tm)
-{
-    for (int i = 0; i < kNumPads; ++i)
-    {
-        pads[(size_t) i] = std::make_unique<PerformancePad> (ctx, tm, i);
-        addAndMakeVisible (*pads[(size_t) i]);
-    }
-}
-
-void PadRow::resized()
-{
-    const int rows = (kNumPads + columns - 1) / columns;
-    const float w = (float) getWidth() / (float) columns, h = (float) getHeight() / (float) rows;
-    for (int i = 0; i < kNumPads; ++i)
-        pads[(size_t) i]->setBounds (juce::Rectangle<float> ((float) (i % columns) * w, (float) (i / columns) * h, w, h).toNearestInt());
-}
 } // namespace siren::ui

@@ -1,16 +1,17 @@
 #pragma once
-// Smaller live views and controls around the Seawall:
+// Smaller live views around the Siren Song display:
 //
-//   ChoiceGrid    - a choice parameter as a grid of buttons (echo mode, character, wash
-//                   style), with an optional one-line description of the current choice.
-//   RhythmGrid    - the 16 Rhythm steps: click to cycle Off, Soft, On; steps past Length
-//                   are dimmed; the playhead follows the repeats after each hit.
-//   LevelScope    - the last four seconds of input and wet level, scrolling.
-//   DynamicsMeter - echo ducking, wash ducking, the Undertow return and the Heat Shield.
-//   PadRow        - Freeze, Throw, Dub and Tape Stop: hold-to-play performance pads.
+//   ChoiceGrid    - a choice parameter as a grid of buttons (Follow, Arrangement), with an
+//                   optional one-line description of the current choice.
+//   ChordRibbon   - the chord (or key) Siren is using right now, where it came from (the
+//                   beat, the Chord Map, MIDI, the key), the key, the beat's tuning, and a
+//                   hint when Beat mode has nothing on the sidechain.
+//   ChordMapLane  - the learned Chord Map four bars either side of the vocal's position.
+//   MeterStrip    - vocal, beat and output levels, Glue and Heat Shield reduction.
 
 #include "Controls.h"
 #include "Telemetry.h"
+#include "DSP/ChordMap.h"
 
 namespace siren::ui
 {
@@ -22,7 +23,7 @@ public:
     ~ChoiceGrid() override;
     void resized() override;
     void paint (juce::Graphics&) override;
-    void setColumns (int c) { columns = juce::jlimit (1, 8, c); resized(); }
+    void setColumns (int c) { columns = juce::jlimit (1, 10, c); resized(); }
     void setShowBlurb (bool b) { showBlurb = b && ! blurbs.isEmpty(); resized(); }
     void setAccent (juce::Colour c);
 
@@ -38,74 +39,31 @@ private:
     bool showBlurb = false;
 };
 
-class RhythmGrid : public juce::Component, public juce::SettableTooltipClient
+class ChordRibbon : public juce::Component
 {
 public:
-    RhythmGrid (ParamContext& ctx, const Telemetry& tm);
-    ~RhythmGrid() override;
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void setRows (int r) { rows = juce::jlimit (1, 2, r); repaint(); }
-
-private:
-    int stepAt (juce::Point<float> p) const;
-    juce::Rectangle<float> cell (int k) const;
-    ParamContext& ctx;
-    const Telemetry& tm;
-    std::vector<std::unique_ptr<juce::ParameterAttachment>> attachments;
-    int rows = 2;
-};
-
-class LevelScope : public juce::Component
-{
-public:
-    explicit LevelScope (const Telemetry& t) : tm (t) {}
+    explicit ChordRibbon (const Telemetry& t) : tm (t) { setTitle ("Chord ribbon"); }
     void paint (juce::Graphics&) override;
 private:
     const Telemetry& tm;
 };
 
-class DynamicsMeter : public juce::Component
+class ChordMapLane : public juce::Component
 {
 public:
-    explicit DynamicsMeter (const Telemetry& t) : tm (t) {}
+    ChordMapLane (const Telemetry& t, const ChordMap& m) : tm (t), map (m) { setTitle ("Chord Map"); }
     void paint (juce::Graphics&) override;
 private:
     const Telemetry& tm;
+    const ChordMap& map;
 };
 
-class PerformancePad : public juce::Component, public juce::SettableTooltipClient
+class MeterStrip : public juce::Component
 {
 public:
-    PerformancePad (ParamContext& ctx, const Telemetry& tm, int padIndex);
-    ~PerformancePad() override;
+    explicit MeterStrip (const Telemetry& t) : tm (t) {}
     void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override;
-    void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }
-    void mouseExit (const juce::MouseEvent&) override  { hovered = false; repaint(); }
-
-    static juce::String nameOf (int pad);
-    static juce::String hintOf (int pad);
-    static juce::Colour colourOf (int pad);
-
 private:
-    ParamContext& ctx;
     const Telemetry& tm;
-    int index;
-    std::unique_ptr<juce::ParameterAttachment> attachment;
-    bool held = false, hovered = false;
-};
-
-class PadRow : public juce::Component
-{
-public:
-    PadRow (ParamContext& ctx, const Telemetry& tm);
-    void resized() override;
-    void setColumns (int c) { columns = juce::jlimit (1, 4, c); resized(); }
-    PerformancePad& pad (int i) { return *pads[(size_t) i]; }
-private:
-    std::array<std::unique_ptr<PerformancePad>, kNumPads> pads;
-    int columns = 4;
 };
 } // namespace siren::ui

@@ -16,7 +16,7 @@ using Mask = std::uint16_t;
 inline constexpr Mask kAllNotes = 0x0FFF;
 
 inline int pc (int note) noexcept { return ((note % 12) + 12) % 12; }
-inline bool hasPc (Mask m, int note) noexcept { return (m >> pc (note)) & 1u; }
+inline bool hasPc (Mask m, int note) noexcept { return ((static_cast<unsigned> (m) >> static_cast<unsigned> (pc (note))) & 1u) != 0u; }
 inline Mask rotate (Mask m, int root) noexcept
 {
     const int r = pc (root);

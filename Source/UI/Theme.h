@@ -1,22 +1,21 @@
 #pragma once
-// Siren visual theme: a harbour at night. Wet concrete, dark sea, the
-// foam of breaking waves and the amber harbour light.
+// Siren visual theme: the sea at night under a moon. Deep indigo panels,
+// sea-teal harmonies, pearl doubles, the violet Siren and the amber stack.
 //
 // Two palettes that follow the OS light/dark setting:
-//   Dark  - blue-black concrete, glass panels, sea-foam (echo), sea blue (wash),
-//           amber harbour light (routing), ice blue and a violet shimmer.
-//   Light - pale concrete panels with dark text (never light grey on light:
-//           secondary labels are gray-700 equivalent or darker); the displays
-//           (the seawall, the scope, the pads) stay dark, like real screens;
-//           accents are deepened for contrast.
+//   Dark  - indigo-black panels, sea-teal (harmony), pearl blue (double), violet
+//           (Siren), amber (stack), gold (global), lilac (the beat).
+//   Light - pale mist panels with dark text (never light grey on light: secondary
+//           labels are gray-700 equivalent or darker); the displays (the Siren Song,
+//           the chord ribbon, the Chord Map) stay dark, like real screens; accents are
+//           deepened for contrast.
 //
 // Accent names are shared with the rest of the LowKei family code: `teal` is the
-// echo foam, `cyan` the wash sea, `fire` the harbour light (routing), `gold` the
-// mix tools, `violet` ice blue, `magenta` the pads.
+// harmony, `cyan` the doubles, `magenta` the Siren, `fire` the stack, `gold` the
+// global tools, `violet` the beat and the chords.
 //
-// Visual Intensity (a per-user preference, 0..1) scales the drama: spray and
-// foam. Calm (low) is the default; the seawall still reacts to the audio and to
-// every control at any setting.
+// Visual Intensity (a per-user preference, 0..1) scales the drama of the display.
+// Calm (low) is the default.
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -58,8 +57,8 @@ public:
     // Drawing helpers shared by every component.
     void drawPanel (juce::Graphics&, juce::Rectangle<float> r, const juce::String& title, juce::Colour accent) const;
     void drawScreen (juce::Graphics&, juce::Rectangle<float> r) const;
-    /** The Siren logo mark: a sea wall with a wave breaking on it. */
-    static void drawLogoMark (juce::Graphics&, juce::Rectangle<float> r, juce::Colour stone, juce::Colour water);
+    /** The Siren logo mark: a moon over three waves (one voice becoming a stack). */
+    static void drawLogoMark (juce::Graphics&, juce::Rectangle<float> r, juce::Colour moon, juce::Colour water);
 
 private:
     Theme();

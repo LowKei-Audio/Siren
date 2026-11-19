@@ -57,7 +57,7 @@ HeaderBar::HeaderBar (SirenProcessor& p, ParamContext& c, const Telemetry& t) : 
     easyButton.onClick = [this] { if (onModeChange) onModeChange (false); };
     proButton.onClick  = [this] { if (onModeChange) onModeChange (true); };
     settingsButton.onClick = [this] { showSettingsMenu(); };
-    settingsButton.setTooltip ("Visual intensity, quality, variation, Mix Lock, Heat Shield and MIDI");
+    settingsButton.setTooltip ("Visual intensity, latency, variation, Mix Lock, Heat Shield, Chord Map and MIDI");
 
     refresh();
 }
@@ -115,24 +115,24 @@ void HeaderBar::paint (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient (p.panelHighlight, 0.0f, 0.0f, p.panel, 0.0f, r.getBottom(), false));
     g.fillRect (r);
     auto line = r.removeFromBottom (3.0f);
-    // A thin water line: echo foam to the open sea, with the harbour light in the middle.
-    g.setGradientFill (juce::ColourGradient (p.teal, line.getX(), 0.0f, p.cyan, line.getRight(), 0.0f, false));
+    // A thin horizon: sea teal to the Siren's violet, with the moon's light in the middle.
+    g.setGradientFill (juce::ColourGradient (p.teal, line.getX(), 0.0f, p.magenta, line.getRight(), 0.0f, false));
     g.fillRect (line);
-    g.setGradientFill (juce::ColourGradient (p.fire, line.getCentreX() - 200.0f, 0.0f, p.fire.withAlpha (0.0f), line.getCentreX() + 200.0f, 0.0f, true));
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfffff2cf), line.getCentreX() - 200.0f, 0.0f, juce::Colour (0x00fff2cf), line.getCentreX() + 200.0f, 0.0f, true));
     g.fillRect (line);
 
     // Logo.
     auto logo = logoArea;
-    Theme::drawLogoMark (g, logo.removeFromLeft (logo.getHeight()).reduced (2.0f), p.dark ? juce::Colour (0xff8fa3aa) : juce::Colour (0xff4b5d64), p.teal);
+    Theme::drawLogoMark (g, logo.removeFromLeft (logo.getHeight()).reduced (2.0f), p.dark ? juce::Colour (0xfffff2cf) : juce::Colour (0xffb8860b), p.teal);
     logo.removeFromLeft (10.0f);
     g.setColour (p.title);
     g.setFont (Theme::titleFont (22.0f));
-    g.drawText ("BREAKWATER", logo.removeFromTop (logo.getHeight() * 0.66f), juce::Justification::bottomLeft);
+    g.drawText ("SIREN", logo.removeFromTop (logo.getHeight() * 0.66f), juce::Justification::bottomLeft);
     g.setColour (p.textDim);
     g.setFont (Theme::labelFont (10.5f));
-    g.drawText ("LOWKEI AUDIO  |  ECHO + WASH", logo, juce::Justification::topLeft);
+    g.drawText ("LOWKEI AUDIO  |  HEARS THE BEAT", logo, juce::Justification::topLeft);
 
-    // Meters: IN, OUT, Heat Shield and correlation.
+    // Meters: IN (vocal), OUT, BEAT (sidechain) and the Heat Shield.
     auto m = meterArea;
     g.setFont (Theme::labelFont (10.0f));
     auto drawMeter = [&] (juce::Rectangle<float> row, const juce::String& label, float db)
@@ -150,15 +150,7 @@ void HeaderBar::paint (juce::Graphics& g)
     drawMeter (m.removeFromTop (9.0f), "OUT", tm.outDb);
     m.removeFromTop (2.0f);
 
-    // Correlation: -1 (left, red: mono risk) .. +1 (right).
-    auto corrRow = m.removeFromTop (9.0f);
-    g.setColour (p.textDim);
-    g.drawText ("MONO", corrRow.removeFromLeft (32.0f), juce::Justification::centredLeft);
-    Theme::get().drawScreen (g, corrRow);
-    const auto cr = corrRow.reduced (2.0f);
-    const float cx = cr.getX() + cr.getWidth() * (0.5f + 0.5f * juce::jlimit (-1.0f, 1.0f, tm.correlation));
-    g.setColour (tm.correlation < -0.3f ? juce::Colour (0xffff5f56) : juce::Colour (0xff6fe3a1));
-    g.fillRect (juce::Rectangle<float> (3.0f, cr.getHeight()).withCentre ({ cx, cr.getCentreY() }));
+    drawMeter (m.removeFromTop (9.0f), "BEAT", tm.sideDb);
     m.removeFromTop (2.0f);
 
     const bool limiting = tm.shieldDb < -0.1f;
@@ -272,16 +264,16 @@ void HeaderBar::showSettingsMenu()
     intensity.addItem (3, "Full (more spray and foam)", true, now >= 0.8f);
     menu.addSubMenu ("Visual intensity", intensity);
 
-    auto* quality = dynamic_cast<juce::AudioParameterChoice*> (ctx.param (pid::quality));
-    juce::PopupMenu qualityMenu;
-    for (int i = 0; i < quality->choices.size(); ++i) qualityMenu.addItem (10 + i, quality->choices[i], true, quality->getIndex() == i);
-    menu.addSubMenu ("Quality (density / CPU)", qualityMenu);
+    juce::PopupMenu latencyMenu;
+    latencyMenu.addItem (10, "Studio (15 ms): the most accurate tracking", true, ! proc.isLiveLatency());
+    latencyMenu.addItem (11, "Live (3 ms): for singing through Siren while recording", true, proc.isLiveLatency());
+    menu.addSubMenu ("Latency", latencyMenu);
 
     auto* variation = ctx.param (pid::seed);
     const int currentVariation = juce::roundToInt (variation->convertFrom0to1 (variation->getValue()));
     juce::PopupMenu variationMenu;
     for (int v = 1; v <= 12; ++v) variationMenu.addItem (100 + v, "Variation " + juce::String (v), true, currentVariation == v);
-    menu.addSubMenu ("Variation (another tape and room of the same settings)", variationMenu);
+    menu.addSubMenu ("Variation (another take of the same humanize and drift)", variationMenu);
 
     menu.addSeparator();
     menu.addItem (27, "Mix Lock (presets keep the Mix)", true, proc.isMixLocked());
@@ -289,7 +281,9 @@ void HeaderBar::showSettingsMenu()
     menu.addItem (25, "Heat Shield (output limiter)", true, shield->getValue() >= 0.5f);
 
     menu.addSeparator();
-    menu.addItem (32, "MIDI pads: notes 36-39 play Freeze, Throw, Dub, Tape Stop", false);
+    menu.addItem (33, "Clear the Chord Map (the chords learned for this song)");
+    menu.addSeparator();
+    menu.addItem (32, "MIDI notes drive MIDI Chord and MIDI Notes modes", false);
     menu.addItem (30, "Clear all MIDI assignments");
     menu.addItem (31, "Cancel MIDI learn", ctx.midi.learningParam() >= 0);
     menu.addSeparator();
@@ -310,7 +304,8 @@ void HeaderBar::showSettingsMenu()
         if (r == 1) Theme::get().setIntensity (0.25f);
         else if (r == 2) Theme::get().setIntensity (0.6f);
         else if (r == 3) Theme::get().setIntensity (1.0f);
-        else if (r >= 10 && r < 20) setValue (pid::quality, (float) (r - 10));
+        else if (r == 10 || r == 11) self.proc.setLiveLatency (r == 11);
+        else if (r == 33) self.proc.clearChordMap();
         else if (r >= 101 && r <= 112) setValue (pid::seed, (float) (r - 100));
         else if (r == 25)
         {

@@ -4,15 +4,16 @@
 // The whole UI is laid out on a fixed 1280 x 820 canvas and scaled to the
 // window (fixed aspect, resizable 50%..200%), so it looks identical at every
 // size and on every DPI. Two layouts share the same components:
-//   Easy - Echo (mode, character, Time, Feedback, tone, level), the Seawall (drag
-//          it: Time and Feedback), the routing sends, the pads, and the Wash
-//          (style, Size, Decay, level) with the mix tools.
-//   Pro  - every control in its own panel: Echo, Heads & FX, Tape & Tone, Rhythm,
-//          Routing, Dynamics, Pads, the Seawall, the level scope, Output and the Wash.
+//   Easy - Harmony (Follow, Key, Scale, Voices, Tightness, Choir, Humanize), the
+//          Siren Song display, the chord ribbon, the Arrangement grid, and the stack
+//          (Stack, Double, Siren, Character, Width, Space, Haunt, Air, Glue) with meters.
+//   Pro  - every control in its own panel: Harmony, the display, Singer & Output,
+//          the chord ribbon and the Chord Map lane, the four voice strips, Ensemble,
+//          Double, Siren and Stack.
 //
 // The theme follows the OS light/dark setting live. A 60 Hz timer samples the
 // engine telemetry and repaints only the animated views. In the standalone app
-// the footer carries the audition player and the window accepts dropped files.
+// the footer carries the vocal and beat players and the window accepts dropped files.
 
 #include "PluginProcessor.h"
 #include "UI/AuditionStrip.h"
@@ -20,15 +21,15 @@
 #include "UI/Controls.h"
 #include "UI/HeaderBar.h"
 #include "UI/ModuleViews.h"
-#include "UI/SeawallView.h"
+#include "UI/SirenSongView.h"
 #include "UI/Telemetry.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 class SirenEditor final : public juce::AudioProcessorEditor,
-                               public juce::FileDragAndDropTarget,
-                               private juce::Timer,
-                               private juce::DarkModeSettingListener
+                          public juce::FileDragAndDropTarget,
+                          private juce::Timer,
+                          private juce::DarkModeSettingListener
 {
 public:
     static constexpr int kCanvasW = 1280, kCanvasH = 820;
@@ -39,9 +40,9 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // Standalone: drop a file anywhere to audition it.
+    // Standalone: drop a vocal (left half) or a beat (right half) anywhere.
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
-    void filesDropped (const juce::StringArray& files, int, int) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
 
     /** For tests and screenshots: switch layout and theme without the OS. */
     void setProMode (bool pro);
@@ -77,7 +78,8 @@ private:
 
     siren::ui::Knob& knob (const juce::String& id, const juce::String& label, siren::ui::Knob::Size size = siren::ui::Knob::Size::Small);
     void place (juce::Component& c, juce::Rectangle<int> r);
-    void placeKnobRow (std::initializer_list<const char*> ids, juce::Rectangle<int> row);
+    void placeKnobRow (std::initializer_list<juce::String> ids, juce::Rectangle<int> row);
+    void placeLabelled (juce::Component& c, const juce::String& label, juce::Rectangle<int> r);
     juce::Rectangle<int> panel (int x, int y, int w, int h, const juce::String& title, juce::Colour accent);
     juce::Colour accentFor (const juce::String& id) const;
 
@@ -88,22 +90,24 @@ private:
 
     Canvas canvas;
     siren::ui::HeaderBar header;
-    siren::ui::SeawallView seawall;
-    siren::ui::ChoiceGrid modes, characters, styles;
-    siren::ui::RhythmGrid rhythm;
-    siren::ui::LevelScope scope;
-    siren::ui::DynamicsMeter dynMeter;
-    siren::ui::PadRow pads;
+    siren::ui::SirenSongView song;
+    siren::ui::ChoiceGrid follow, arrangement;
+    siren::ui::ChordRibbon ribbon;
+    siren::ui::ChordMapLane mapLane;
+    siren::ui::MeterStrip meters;
     MixLockToggle mixLock;
-    std::unique_ptr<siren::ui::AuditionStrip> audition;   // standalone only
+    juce::TextButton clearMap { "CLEAR" };
+    std::unique_ptr<siren::ui::AuditionStrip> vocalPlayer, beatPlayer;   // standalone only
 
     std::map<juce::String, std::unique_ptr<siren::ui::Knob>> knobs;
     std::vector<std::unique_ptr<juce::Component>> others;   // toggles, selectors, sliders
-    siren::ui::Selector *div = nullptr, *heads = nullptr, *pitch = nullptr, *preDiv = nullptr, *shimPitch = nullptr,
-                     *duckKey = nullptr, *quality = nullptr;
-    siren::ui::LedToggle *echoOn = nullptr, *washOn = nullptr, *sync = nullptr, *preSync = nullptr, *reverse = nullptr, *heatShield = nullptr;
-    siren::ui::SwitchButton *echoFreeze = nullptr, *washFreeze = nullptr;
-    std::array<siren::ui::MiniSlider*, 4> footer {};
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> labels;   // captions over selectors
+    siren::ui::Selector *keySel = nullptr, *scaleSel = nullptr, *arrangementSel = nullptr, *ear = nullptr, *mapMode = nullptr,
+                        *range = nullptr, *sirenPitch = nullptr;
+    std::array<siren::ui::Selector*, siren::kNumHarmonies> intervalSel {};
+    std::array<siren::ui::LedToggle*, siren::kNumHarmonies> muteToggle {};
+    siren::ui::LedToggle* heatShield = nullptr;
+    std::array<siren::ui::MiniSlider*, 3> footer {};
 
     juce::TooltipWindow tooltips { this, 600 };
     bool proMode = false;

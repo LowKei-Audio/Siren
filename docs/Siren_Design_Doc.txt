@@ -1,0 +1,219 @@
+LowKei Siren — Design Document
+
+Product: LowKei Siren, a vocal harmonizer that listens to the beat (VST3, CLAP, Windows standalone)
+Vendor: LowKei Audio · Version: 1.0.0 · Plugin code: Sirn (manufacturer Lwki) Lineage: Lodestone's
+pitch tracking and TD-PSOLA voices, Shoal's doubling, Hall of Illusions' ghost voices, and
+Breakwater's plugin shell, release workflow and FDN tank.
+
+----------------------------------------------------------------------------------------------------
+
+1. Goal
+
+Turn one vocal into a full stack: harmonies, doubles and a haunted "siren" layer. The stack follows
+the chords of the beat it is sung over, so you never have to set a key or program a chord track.
+Easy mode should give a finished hook in two moves. Pro mode should give control of every voice.
+
+2. The field (November 2026)
+
+  Plugin                                            Known for                                                                                    Gap Siren targets
+  ------------------------------------------------- -------------------------------------------------------------------------------------------- -----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Antares Harmony Engine                            4 formant-corrected voices; scale, chord-degree and MIDI modes; humanize; Choir multiplier   Follows a key you set or MIDI you play. It never hears the song's chords. Subscription only.
+  Waves Harmony                                     Up to 8 voices, a pan/level radar, auto "Generate Notes", MIDI override                      Wide intervals sound processed. A key change means splitting the vocal across tracks. Users report they could not get it to follow an instrument track. Heavy on CPU.
+  BLEASS Voices                                     12 voices (4 interval + 8 MIDI), MPE, LFOs and sequencer, per-voice outputs                  No chord awareness. Weak for natural doubling (ADT).
+  iZotope Nectar 4                                  Harmony module inside a full vocal chain                                                     Harmony is one module among many. Little voice-by-voice control.
+  Soundtoys MicroShift / AVOX Duo / Waves Doubler   Doubling and widening                                                                        No harmony at all
+  Soundtoys Little AlterBoy                         Formant and pitch shifting, hard-tune robot, drive                                           One voice, no harmony
+  Allen & Heath Auto-Key harmoniser (hardware)      Detects the key from a polyphonic sidechain                                                  Key only (not chords), hardware only
+
+None of the software harmonizers reads chords from the instrumental. The only sidechain key
+detection on the market is in console hardware.
+
+3. What Siren does better
+
+  Idea                           Competitors                               Siren
+  ------------------------------ ----------------------------------------- ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Where the harmony comes from   A key you set, or MIDI you play           Beat mode: route the beat into Siren's sidechain. Siren hears the chord under every word and harmonizes to it. It uses chord tones on chord tones and the song's key on passing notes.
+  Detection lag                  Not applicable                            Chord Map: while the song plays, Siren writes the chords it hears onto the song timeline (host position). On the next pass it reads the map slightly ahead. Harmonies change exactly on the chord, with zero detection lag. The map is saved with the session.
+  Key changes                    Split the vocal across tracks             The map and live listening follow the song through key changes. Key mode can also run on Auto (from the beat, or from the vocal when there is no beat).
+  Doubles vs harmonies           Separate plugins                          One stack: 4 harmony voices, each with a Choir copy count, plus 2 natural doubles, plus the Siren layer
+  Wide intervals                 Sound processed (Waves)                   TD-PSOLA keeps the voice's formants by construction. Each voice has its own Formant control, and a per-voice Tightness keeps or drops the singer's own vibrato.
+  The "haunted" sound            Needs a separate reverb and pitch chain   Siren layer: a voice an octave (or a fifth) above, with raised formants and breath, singing into its own modulated FDN space (Veil). The harmony stack can also be sent into the Veil (Haunt).
+  Hip-hop hooks                  Generic presets                           Factory arrangements: Thirds, Triad Stack, Power Fifths, Octaves, Gospel Spread, Open Choir, Dark Low and more. Presets are built for hooks, ad-libs and choruses.
+  Standalone                     Plugin only                               The standalone app has two drop zones: a vocal (the input) and a beat (the sidechain, also heard). You can try Beat mode with no DAW.
+  Price model                    Subscription (Antares, Nectar)            Perpetual, part of the LowKei family
+
+4. Engine architecture
+
+                         +----------------------- dry (aligned, latency-compensated) ---------------------+
+    vocal in -> Input -> mono -> PitchDetector (YIN, ~12 kHz) -> pitch track -> Lead note (hysteresis)    |
+                             \-> ring buffer -> pitch marks (one per glottal pulse)                        |
+    sidechain (beat) -> ChordListener (FFT chroma, bass chroma, tuning) -> chord + key --+                 |
+    host position -----> ChordMap (learn / read ahead) ----------------------------------+                 |
+    MIDI notes ------------------------------------------------------------------------- +-> HarmonyBrain   |
+                                                                                             |  target notes |
+         TD-PSOLA voices:  4 harmonies (x Choir 1..3), 2 doubles, Siren voice  <-------------+               |
+            harmonies + doubles -> Stack bus (Low Cut, Air, Glue, Width, Level) --+                          |
+            Siren voice + Haunt send -> Veil (FDN, modulated) -> Siren level -----+-> wet                    |
+       dry vocal + wet -> Mix law -> Output -> Bypass -> Heat Shield  <------------------------------------------+
+
+-   Pitch tracking: Lodestone's detector, a decimated YIN with full-rate refinement and an
+    octave-jump guard. Building Siren found an octave-low lock at 88.2 kHz (a near-tie at a note's
+    onset, then held by the guard); Siren's copy fixes it, and the fix is worth porting back to
+    Lodestone. It has five ranges (Soprano, Alto/Tenor, Low Male, Rap/Spoken, Instrument) and a
+    Sensitivity control.
+-   Voices: TD-PSOLA. Two-period Hann grains are cut on each glottal pulse and re-spaced at the new
+    period. Formants stay put. Reading a grain faster or slower moves the formants on purpose (the
+    Formant control). Unvoiced sounds (s, t, breaths) are not pitched; a harmony is gated by the
+    voiced envelope, so consonants never "sing".
+-   Lead note: the input pitch is rounded to a note with hysteresis (±0.7 semitone), so vibrato
+    never flips the harmony.
+-   Tightness: each harmony = target note + (1 − Tightness) × (the singer's deviation from the lead
+    note). At 0 the harmonies keep every scoop and vibrato of the singer. At 100% they sit exactly
+    on the note.
+-   Glide: the interval to a new harmony note glides (Glide ms). A first entry never glides from far
+    away.
+-   Humanize: per-voice seeded drifts in timing (4–30 ms), pitch (±12 cents) and level. Choir adds
+    up to two extra copies of each harmony with their own drifts and spread.
+-   Doubles: two takes, early and late (Delay), sharp and flat (Detune), panned by Spread, with
+    Humanize drift.
+-   Siren voice: the lead's pitch plus the Siren interval (Octave Up, Fifth Up, Octave + Fifth, Two
+    Octaves, Octave Down). Formant is raised by Siren Air, a breathy high-pass is added, and it
+    drifts slowly (Siren Drift).
+-   Veil: the Breakwater FDN (16 lines, Hadamard, Jot decay) behind four input diffusers. Decay runs
+    from 1 to 20 s. Modulation is heavy, and there is a pre-delay of 40 ms. It hears the Siren voice
+    and the Haunt send from the stack.
+-   Stack bus: Low Cut, Air (a high shelf), Glue (a peak compressor with gentle make-up), Width
+    (mid/side), Stack Level.
+-   Mix law (the family's): the dry vocal stays at full level up to 50% and the stack reaches full
+    level at 50%, so 50% is the whole vocal plus the whole stack and 100% is the stack alone (a
+    harmony bus).
+-   Sound changes: preset, program, A/B, Ripple and state loads go through the family
+    SoundChangeGate. The output fades to the aligned dry signal, every new setting is taken at once,
+    voices and glides snap, and the new sound fades in. This is the Vessel/Starfire fade-to-dry fix.
+    There is no static on loops, presets or knob jumps.
+-   Determinism: humanize and drift are seeded hashes. The voices restart on transport start.
+    -ffp-contract=off. Playback equals bounce.
+
+Chord Listener
+
+-   The sidechain mono sum is low-passed and decimated to ~12 kHz. A 4096-point Hann FFT (341 ms)
+    runs every 512 samples (43 ms).
+-   Spectral peaks from 55 Hz to 2 kHz are mapped to a 12-bin chroma, with parabolic peak
+    interpolation and a running tuning estimate, so a sample that sits off A440 still reads right.
+    Peaks from 40 to 260 Hz form a separate bass chroma.
+-   Templates: major, minor, 7, maj7, m7, sus2, sus4, dim and power (5), on 12 roots (108 chords).
+    The score is cosine similarity with weighted templates, plus a bass-root bonus and a small
+    simplicity prior that prefers triads unless the 7th is really there.
+-   Hysteresis (the Ear control: Fast, Normal or Steady): a new chord must win for 2, 3 or 6 frames
+    in a row. In silence the last chord is held for 2 s, then the result is "no chord".
+-   Key: Krumhansl-Kessler major and minor profiles against a long (~10 s) chroma, plus the chords
+    in the map.
+-   Lag: about 0.3 s when live. This is the main technical risk, and the Chord Map is the answer to
+    it (below).
+
+Chord Map
+
+-   The map is the song timeline in 16th-note slots (up to 4096 bars). Each slot keeps a chord and a
+    vote count. A pass that agrees adds a vote. A pass that disagrees removes one, and only replaces
+    the chord once the votes reach zero. Several passes therefore settle on the right chord.
+-   Learning: a confident live chord is written to the slot of the song position it describes. That
+    is the current position minus the detection lag, so the map lines up with the music, not with
+    the delay.
+-   Reading: at the vocal's own song position, plus 1/32 note of lookahead. A filled slot wins over
+    live listening.
+-   Modes: Learn + Use (default), Live Only, Locked (use the map, never change it). There is a Clear
+    action. The map is saved in the session state and is not part of presets.
+-   Without a host transport (the standalone app, or the host stopped), only live listening is used.
+
+HarmonyBrain (note choice)
+
+Each voice has an Interval: 3rd, 4th, 5th, 6th, Octave, 10th or Octave + 5th, up or down. In Fixed
+mode each voice uses its own Shift in semitones.
+
+  Follow       How a voice's note is chosen
+  ------------ ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Beat         If the lead note is a chord tone: the chord tone in the interval's direction that is nearest to the interval's natural size. An octave is always the octave. If the lead is a passing note: scale steps in the song's key (detected). With no chord and no key: the Key mode settings.
+  Key          Scale steps in Key (Auto, or C to B) and Scale (Major, Minor, Harmonic Minor, Dorian, Mixolydian, Major Pentatonic, Minor Pentatonic, Blues). A lead note outside the scale is snapped first.
+  MIDI Chord   Like Beat, but the chord is the MIDI notes being held (any channel).
+  MIDI Notes   Each voice sings one held note exactly, lowest note to voice 1. Voices without a note are silent.
+  Fixed        The lead plus each voice's Shift (−24 to +24 semitones), in parallel
+
+Two voices never sing the same note. A duplicate moves one more chord or scale step in its own
+direction.
+
+5. Controls
+
+  Section     Controls
+  ----------- -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Harmony     Follow (Beat, Key, MIDI Chord, MIDI Notes, Fixed), Key (Auto, C to B), Scale, Arrangement (Custom or 9 factory voicings), Voices (1 to 4), Tightness, Glide, Ear (Fast, Normal, Steady), Chord Map (Learn + Use, Live Only, Locked)
+  Voice 1–4   Interval, Shift (Fixed mode), Level, Pan, Formant, Mute
+  Ensemble    Humanize, Choir
+  Double      Double (level), Detune, Delay, Spread
+  Siren       Siren (level), Siren Pitch, Air, Drift, Space (Veil decay), Haunt (stack send)
+  Stack       Stack Level, Low Cut, Air, Glue, Width
+  Global      Input (into the voices), Output, Mix (50% = full vocal + full stack, 100% = stack only), Range, Sensitivity, Variation (seed), Heat Shield, Bypass. Latency (Live 3 ms or Studio 15 ms) is a session setting in the Settings menu, because the host must be told when it changes.
+
+Arrangement chooses the four voices' intervals in one move: Thirds Up, Thirds Down, Triad Stack,
+Power Fifths, Octaves, Gospel Spread, Open Choir, Dark Low and Sky High. Custom uses each voice's
+own Interval. Voices sets how many are singing.
+
+Easy view: presets and A/B, the Siren Song display, Follow, Key, Scale, Arrangement, Voices, Stack,
+Double, Siren, Character (stack formant), Width, Humanize and Mix. Pro view: every control in its
+own panel, the four voice strips, the Chord Map lane and meters.
+
+6. UI
+
+-   A 1280 × 820 canvas scaled 50% to 200% at a fixed aspect, as in the rest of the family. Light
+    and dark themes follow the OS. The displays stay dark. Secondary text is never lighter than
+    gray-700 on light panels.
+-   Siren Song display (the hero): a dark sea at night. The lead note is a bright moon on a vertical
+    pitch staff. Each harmony voice is a glowing light at its real pitch, placed by its pan and
+    sized by its level. The doubles shimmer beside the lead, and the Siren voice rises as a wisp
+    above with the Veil's mist around it. Lights fade with the voiced envelope, so you see exactly
+    what Siren is singing.
+-   Chord ribbon (under the display): the chord Siren is using now (large), its source (Beat, Map,
+    MIDI or Key), the detected key, the tuning offset, and a hint when Beat mode has no sidechain
+    signal ("Route your beat into Siren's sidechain").
+-   Chord Map lane (Pro): the learned chords around the playhead (±4 bars), with a Clear button and
+    the map coverage in bars.
+-   Accent colours: harmony sea-teal, double pearl, siren violet, stack amber.
+
+7. Shared LowKei infrastructure (from Breakwater 1.0.0)
+
+The following are reused from Breakwater 1.0.0:
+
+-   SoundChangeGate and StateGuard
+-   MidiLearn and PresetManager
+-   A/B with morph, and the Ripple randomizer
+-   Mix Lock
+-   the audition player
+-   Heat Shield
+-   the FDN (as the Veil)
+-   the LookAndFeel and controls
+-   the CI validators (pluginval 10, Steinberg validator, CLAP validator)
+-   the Inno Setup installer
+-   the self-tagging release: bump project(Siren VERSION x.y.z), merge to main, and CI tags and
+    publishes
+
+Lodestone's PitchDetector and TD-PSOLA voice engine are ported in as the Siren core.
+
+8. Failure modes flagged before the build
+
+  Risk                                                                                      Mitigation
+  ----------------------------------------------------------------------------------------- ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Chord detection from a full mix is unreliable (drums, vocals and bass in the sidechain)   Peak-picked chroma (drums are not peaks), separate bass chroma, tuning estimate, a simplicity prior and hysteresis. Passing notes use the key, not the chord. The Chord Map learns over several passes and votes. Key, MIDI Chord and Fixed modes are always there as fallbacks. Tested on synthetic progressions with drums and noise on top.
+  Detection lag (~0.3 s live)                                                               The Chord Map reads ahead after the first pass. In Live Only mode the lag is documented.
+  Hosts without a sidechain, or Serato routing                                              Beat mode falls back to Key: Auto (from the vocal) and says so on screen. MIDI Chord is the alternative. The standalone app has its own beat slot.
+  PSOLA artifacts on wide intervals or fast singing                                         Glottal-pulse-locked marks, a voiced gate, a formant per voice, Tightness, and Choir for smearing
+  CPU (up to 4 × 3 + 2 + 1 = 15 voices)                                                     Grains are cheap (about 2 reads per output sample per voice). One FFT every 43 ms. Measured: about 7% of one core at the heaviest setting (48 kHz).
+  Scope creep (per-voice outputs, MPE, vocoder, lead tuning)                                Out of v1 (see section 9). Lead tuning stays Lodestone's job.
+  Clicks on preset, A/B, loop and knob jumps                                                SoundChangeGate fade-to-dry, glided formants and levels, and a stress test of chained random changes
+  Playback differs from bounce                                                              Seeded drifts, restart on transport start, bit-exact test across block sizes
+
+9. Out of scope for v1
+
+-   Per-voice output buses
+-   MPE
+-   Vocoder and lead pitch correction (use Lodestone)
+-   macOS
+-   Code signing (deferred family-wide)

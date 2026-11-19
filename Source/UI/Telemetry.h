@@ -1,6 +1,6 @@
 #pragma once
-// One GUI frame of echo and wash telemetry. The editor fills it at ~60 Hz from
-// the engine's VisualState (lock-free atomics), applies meter ballistics and
+// One GUI frame of Siren telemetry. The editor fills it at ~60 Hz from the
+// engine's VisualState (lock-free atomics), applies meter ballistics and
 // animation envelopes, and every animated view draws from it. Views never touch
 // the audio thread themselves.
 
@@ -15,44 +15,46 @@ namespace siren::ui
 {
 struct Telemetry
 {
-    static constexpr int kHistory = 240;     // level history (4 s at 60 fps)
-    static constexpr int kPulses = 6;        // waves rolling toward the wall at once
+    static constexpr int kTrail = 180;       // pitch trail (3 s at 60 fps)
 
     double time = 0.0;                        // seconds since the editor opened (animation clock)
     float  dt = 1.0f / 60.0f;
 
-    float inDb = -100.0f, outDb = -100.0f, wetDb = -100.0f;   // peak meters with fall-off
-    float shieldDb = 0.0f;                                    // held ~1 s
-    float correlation = 1.0f, inLevel = 0.0f;
+    float inDb = -100.0f, outDb = -100.0f, sideDb = -100.0f;   // peak meters with fall-off
+    float shieldDb = 0.0f, glueDb = 0.0f;                      // held ~1 s
 
-    // Echo.
-    float echo = 0.0f;                        // smoothed output envelope, linear
-    float timeMs = 375.0f, timeMsR = 375.0f, feedback = 0.4f;
-    int   mode = 2, character = 1;
-    float echoFreeze = 0.0f;
-    bool  reverse = false;
-    int   events = 0;
-    std::array<float, VisualState::kMaxEvents> eventMs {}, eventGain {};
-    std::array<int, VisualState::kMaxEvents> eventSide {};
-    float step = -1.0f;                       // rhythm playhead (steps), -1 = idle
-    int   length = 16;
+    // The singer.
+    float voiced = 0.0f;                      // smoothed voiced envelope 0..1
+    float pitch = 60.0f;                      // smoothed sung pitch (MIDI)
+    int   leadNote = -1;
 
-    // Wash.
-    float wash = 0.0f;                        // smoothed late-field envelope
-    float decay = 2.0f, size = 0.5f;
-    int   style = 1;
-    float washFreeze = 0.0f, undertow = 0.0f, swap = 0.0f;
+    // The stack.
+    std::array<float, kNumHarmonies> harmPitch {}, harmLevel {}, harmPan {};
+    std::array<int, kNumHarmonies> harmNote {};
+    float doubleLevel = 0.0f, doubleSpread = 0.8f;
+    float sirenPitch = 72.0f, sirenLevel = 0.0f, veil = 0.0f, stack = 0.0f;
 
-    // Dynamics and pads.
-    float duckEchoDb = 0.0f, duckWashDb = 0.0f;
-    std::array<float, kNumPads> pads {};
+    // The harmony source.
+    int follow = 0, chord = 0, chordSource = 0, liveChord = 0, key = -1;
+    float chordConfidence = 0.0f, tuningCents = 0.0f;
+    bool sideSignal = false, sideConnected = false;
+    double chordChangedAt = -10.0;            // animation: when the chord in use last changed
 
-    std::array<float, kHistory> history {};   // echo + wash level (dB), oldest -> newest
-    std::array<float, kHistory> inHistory {}; // input level (dB)
+    // The Chord Map lane.
+    double ppq = 0.0;
+    bool playing = false;
+    int mapSlots = 0;
+    float swap = 0.0f;
 
-    /** A wave set off by an input hit: it rolls out through the echo events. */
-    struct Pulse { double start = -100.0; float size = 1.0f; };
-    std::array<Pulse, kPulses> pulses {};
+    // Pitch trails (lead and each harmony), oldest -> newest; < 0 = silent.
+    std::array<float, kTrail> leadTrail {};
+    std::array<std::array<float, kTrail>, kNumHarmonies> harmTrail {};
+
+    Telemetry()
+    {
+        leadTrail.fill (-1.0f);
+        for (auto& t : harmTrail) t.fill (-1.0f);
+    }
 
     void update (VisualState& v, double now)
     {
@@ -65,59 +67,59 @@ struct Telemetry
             return target >= current ? target : std::max (target, current - dbPerSec * dt);
         };
         auto toDb = [] (float x) { return 20.0f * std::log10 (std::max (x, 1.0e-6f)); };
-        inDb  = fall (inDb,  toDb (v.inPeak.exchange (0.0f, rl)), 40.0f);
-        outDb = fall (outDb, toDb (v.outPeak.exchange (0.0f, rl)), 40.0f);
-        wetDb = fall (wetDb, toDb (v.wetPeak.exchange (0.0f, rl)), 40.0f);
+        inDb   = fall (inDb,   toDb (v.inPeak.exchange (0.0f, rl)), 40.0f);
+        outDb  = fall (outDb,  toDb (v.outPeak.exchange (0.0f, rl)), 40.0f);
+        sideDb = fall (sideDb, toDb (v.sidePeak.exchange (0.0f, rl)), 40.0f);
 
         const float red = v.shieldDb.exchange (0.0f, rl);
         if (red < shieldDb) { shieldDb = red; holdTimer = 1.0f; }
         else if ((holdTimer -= dt) <= 0.0f) shieldDb = std::min (0.0f, shieldDb + dt * 20.0f);
+        const float glue = v.glueDb.exchange (0.0f, rl);
+        glueDb = glue < glueDb ? glue : std::min (0.0f, glueDb + dt * 15.0f);
 
-        correlation = smooth (correlation, v.correlation.load (rl), 6.0f);
-        inLevel     = smooth (inLevel, v.inLevel.load (rl), 20.0f);
-
-        echo        = smooth (echo, v.echoLevel.load (rl), 20.0f);
-        timeMs      = smooth (timeMs, v.timeMs.load (rl), 14.0f);
-        timeMsR     = smooth (timeMsR, v.timeMsR.load (rl), 14.0f);
-        feedback    = smooth (feedback, v.feedback.load (rl), 14.0f);
-        mode        = v.mode.load (rl);
-        character   = v.character.load (rl);
-        echoFreeze  = smooth (echoFreeze, v.echoFreeze.load (rl), 10.0f);
-        reverse     = v.reverse.load (rl);
-        events = std::min (v.events.load (rl), VisualState::kMaxEvents);
-        for (int k = 0; k < events; ++k)
+        voiced   = smooth (voiced, v.voicedEnv.load (rl), 18.0f);
+        const bool isVoiced = v.voiced.load (rl);
+        if (isVoiced) pitch = smooth (pitch, v.inputPitch.load (rl), 30.0f);
+        leadNote = v.leadNote.load (rl);
+        for (int h = 0; h < kNumHarmonies; ++h)
         {
-            eventMs[(size_t) k] = v.eventMs[(size_t) k].load (rl);
-            eventGain[(size_t) k] = v.eventGain[(size_t) k].load (rl);
-            eventSide[(size_t) k] = v.eventSide[(size_t) k].load (rl);
+            const float target = v.harmPitch[(size_t) h].load (rl);
+            harmPitch[(size_t) h] = std::abs (target - harmPitch[(size_t) h]) > 24.0f ? target : smooth (harmPitch[(size_t) h], target, 30.0f);
+            harmLevel[(size_t) h] = smooth (harmLevel[(size_t) h], v.harmLevel[(size_t) h].load (rl), 14.0f);
+            harmPan[(size_t) h]   = smooth (harmPan[(size_t) h], v.harmPan[(size_t) h].load (rl), 10.0f);
+            harmNote[(size_t) h]  = v.harmNote[(size_t) h].load (rl);
         }
-        step   = v.step.load (rl);
-        length = v.length.load (rl);
+        doubleLevel  = smooth (doubleLevel, v.doubleLevel.load (rl), 10.0f);
+        doubleSpread = smooth (doubleSpread, v.doubleSpread.load (rl), 10.0f);
+        sirenPitch   = smooth (sirenPitch, v.sirenPitch.load (rl), 20.0f);
+        sirenLevel   = smooth (sirenLevel, v.sirenLevel.load (rl), 10.0f);
+        veil         = smooth (veil, v.veilLevel.load (rl), 8.0f);
+        stack        = smooth (stack, v.stackLevel.load (rl), 16.0f);
 
-        wash        = smooth (wash, v.washLevel.load (rl), 12.0f);
-        decay       = smooth (decay, v.decayS.load (rl), 12.0f);
-        size        = smooth (size, v.size.load (rl), 10.0f);
-        style       = v.style.load (rl);
-        washFreeze  = smooth (washFreeze, v.washFreeze.load (rl), 10.0f);
-        undertow    = smooth (undertow, v.undertow.load (rl), 10.0f);
-        swap        = v.swap.load (rl);
-        duckEchoDb  = v.duckEchoDb.load (rl);
-        duckWashDb  = v.duckWashDb.load (rl);
-        for (size_t i = 0; i < pads.size(); ++i) pads[i] = smooth (pads[i], v.pad[i].load (rl), 30.0f);
+        follow = v.follow.load (rl);
+        const int c = v.chord.load (rl);
+        if (c != chord) chordChangedAt = now;
+        chord = c;
+        chordSource     = v.chordSource.load (rl);
+        liveChord       = v.liveChord.load (rl);
+        key             = v.key.load (rl);
+        chordConfidence = smooth (chordConfidence, v.chordConfidence.load (rl), 6.0f);
+        tuningCents     = smooth (tuningCents, v.tuningCents.load (rl), 4.0f);
+        sideSignal      = v.sideSignal.load (rl);
+        sideConnected   = v.sideConnected.load (rl);
 
-        std::move (history.begin() + 1, history.end(), history.begin());
-        history.back() = toDb (echo + wash);
-        std::move (inHistory.begin() + 1, inHistory.end(), inHistory.begin());
-        inHistory.back() = toDb (inLevel);
+        ppq      = v.ppq.load (rl);
+        playing  = v.playing.load (rl);
+        mapSlots = v.mapSlots.load (rl);
+        swap     = v.swap.load (rl);
 
-        // A wave for every input hit.
-        const uint32_t tr = v.transients.load (rl);
-        if (tr != lastTransients)
+        std::move (leadTrail.begin() + 1, leadTrail.end(), leadTrail.begin());
+        leadTrail.back() = isVoiced ? v.inputPitch.load (rl) : -1.0f;
+        for (int h = 0; h < kNumHarmonies; ++h)
         {
-            auto& p = pulses[(size_t) (nextPulse++ % pulses.size())];
-            p.start = now;
-            p.size = juce::jlimit (0.4f, 1.0f, 0.4f + 3.0f * inLevel);
-            lastTransients = tr;
+            auto& t = harmTrail[(size_t) h];
+            std::move (t.begin() + 1, t.end(), t.begin());
+            t.back() = isVoiced && harmNote[(size_t) h] >= 0 && harmLevel[(size_t) h] > 0.02f ? harmPitch[(size_t) h] : -1.0f;
         }
     }
 
@@ -127,8 +129,6 @@ private:
         return current + (target - current) * std::min (1.0f, speed * dt);
     }
 
-    uint32_t lastTransients = 0;
     float holdTimer = 0.0f;
-    size_t nextPulse = 0;
 };
 } // namespace siren::ui

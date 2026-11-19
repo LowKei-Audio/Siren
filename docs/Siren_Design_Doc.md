@@ -51,10 +51,10 @@ MIDI notes ---------------------------------------------------------------------
      TD-PSOLA voices:  4 harmonies (x Choir 1..3), 2 doubles, Siren voice  <-------------+               |
         harmonies + doubles -> Stack bus (Low Cut, Air, Glue, Width, Level) --+                          |
         Siren voice + Haunt send -> Veil (FDN, modulated) -> Siren level -----+-> wet                    |
-   lead (Lead Level) + wet -> Mix -> Output -> Bypass -> Heat Shield  <------------------------------------+
+   dry vocal + wet -> Mix law -> Output -> Bypass -> Heat Shield  <------------------------------------------+
 ```
 
-- **Pitch tracking:** Lodestone's detector, a decimated YIN with full-rate refinement and an octave-jump guard. It has five ranges (Soprano, Alto/Tenor, Low Male, Rap/Spoken, Instrument) and a Sensitivity control.
+- **Pitch tracking:** Lodestone's detector, a decimated YIN with full-rate refinement and an octave-jump guard. Building Siren found an octave-low lock at 88.2 kHz (a near-tie at a note's onset, then held by the guard); Siren's copy fixes it, and the fix is worth porting back to Lodestone. It has five ranges (Soprano, Alto/Tenor, Low Male, Rap/Spoken, Instrument) and a Sensitivity control.
 - **Voices:** TD-PSOLA. Two-period Hann grains are cut on each glottal pulse and re-spaced at the new period. Formants stay put. Reading a grain faster or slower moves the formants on purpose (the Formant control). Unvoiced sounds (s, t, breaths) are not pitched; a harmony is gated by the voiced envelope, so consonants never "sing".
 - **Lead note:** the input pitch is rounded to a note with hysteresis (±0.7 semitone), so vibrato never flips the harmony.
 - **Tightness:** each harmony = target note + (1 − Tightness) × (the singer's deviation from the lead note). At 0 the harmonies keep every scoop and vibrato of the singer. At 100% they sit exactly on the note.
@@ -63,7 +63,8 @@ MIDI notes ---------------------------------------------------------------------
 - **Doubles:** two takes, early and late (Delay), sharp and flat (Detune), panned by Spread, with Humanize drift.
 - **Siren voice:** the lead's pitch plus the Siren interval (Octave Up, Fifth Up, Octave + Fifth, Two Octaves, Octave Down). Formant is raised by Siren Air, a breathy high-pass is added, and it drifts slowly (Siren Drift).
 - **Veil:** the Breakwater FDN (16 lines, Hadamard, Jot decay) behind four input diffusers. Decay runs from 1 to 20 s. Modulation is heavy, and there is a pre-delay of 40 ms. It hears the Siren voice and the Haunt send from the stack.
-- **Stack bus:** Low Cut, Air (a high shelf), Glue (an RMS compressor, auto make-up), Width (mid/side), Stack Level.
+- **Stack bus:** Low Cut, Air (a high shelf), Glue (a peak compressor with gentle make-up), Width (mid/side), Stack Level.
+- **Mix law** (the family's): the dry vocal stays at full level up to 50% and the stack reaches full level at 50%, so 50% is the whole vocal plus the whole stack and 100% is the stack alone (a harmony bus).
 - **Sound changes:** preset, program, A/B, Ripple and state loads go through the family **SoundChangeGate**. The output fades to the aligned dry signal, every new setting is taken at once, voices and glides snap, and the new sound fades in. This is the Vessel/Starfire fade-to-dry fix. There is no static on loops, presets or knob jumps.
 - **Determinism:** humanize and drift are seeded hashes. The voices restart on transport start. `-ffp-contract=off`. Playback equals bounce.
 
@@ -108,7 +109,7 @@ Two voices never sing the same note. A duplicate moves one more chord or scale s
 | Double | Double (level), Detune, Delay, Spread |
 | Siren | Siren (level), Siren Pitch, Air, Drift, Space (Veil decay), Haunt (stack send) |
 | Stack | Stack Level, Low Cut, Air, Glue, Width |
-| Global | Input, Output, Mix, Lead Level, Range, Sensitivity, Latency (Live 3 ms or Studio 15 ms), Variation (seed), Heat Shield, Bypass |
+| Global | Input (into the voices), Output, Mix (50% = full vocal + full stack, 100% = stack only), Range, Sensitivity, Variation (seed), Heat Shield, Bypass. Latency (Live 3 ms or Studio 15 ms) is a session setting in the Settings menu, because the host must be told when it changes. |
 
 **Arrangement** chooses the four voices' intervals in one move: Thirds Up, Thirds Down, Triad Stack, Power Fifths, Octaves, Gospel Spread, Open Choir, Dark Low and Sky High. Custom uses each voice's own Interval. **Voices** sets how many are singing.
 
@@ -149,7 +150,7 @@ Lodestone's PitchDetector and TD-PSOLA voice engine are ported in as the Siren c
 | **Detection lag** (~0.3 s live) | The Chord Map reads ahead after the first pass. In Live Only mode the lag is documented. |
 | **Hosts without a sidechain, or Serato routing** | Beat mode falls back to Key: Auto (from the vocal) and says so on screen. MIDI Chord is the alternative. The standalone app has its own beat slot. |
 | **PSOLA artifacts on wide intervals or fast singing** | Glottal-pulse-locked marks, a voiced gate, a formant per voice, Tightness, and Choir for smearing |
-| **CPU** (up to 4 × 3 + 2 + 1 = 15 voices) | Grains are cheap (about 2 reads per output sample per voice). One FFT every 43 ms. Measured in tests. |
+| **CPU** (up to 4 × 3 + 2 + 1 = 15 voices) | Grains are cheap (about 2 reads per output sample per voice). One FFT every 43 ms. Measured: about 7% of one core at the heaviest setting (48 kHz). |
 | **Scope creep** (per-voice outputs, MPE, vocoder, lead tuning) | Out of v1 (see section 9). Lead tuning stays Lodestone's job. |
 | **Clicks on preset, A/B, loop and knob jumps** | SoundChangeGate fade-to-dry, glided formants and levels, and a stress test of chained random changes |
 | **Playback differs from bounce** | Seeded drifts, restart on transport start, bit-exact test across block sizes |
