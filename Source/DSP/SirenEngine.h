@@ -1,0 +1,133 @@
+#pragma once
+// Siren engine (JUCE-free, allocation-free after prepare()).
+//
+//   vocal in --+-------------------------- dry (delayed by the latency) -------------------------+
+//              '-> Input -> mono -> VoiceEngine: 4 harmonies (x Choir), 2 doubles, Siren voice   |
+//   sidechain -> ChordListener --+                     |                                          |
+//   host ppq --> ChordMap -------+-> HarmonyContext ---+                                          |
+//   MIDI notes ------------------+                     |                                          |
+//                 harmonies + doubles -> Low Cut -> Air -> Glue -> Width -> Stack Level -+        |
+//                 Siren voice -> breath HP -> direct ---------------------------------+  |        |
+//                 Siren voice + Haunt (stack) -> Veil ------------------------------- +--+-> wet  |
+//   dry + wet -> Mix law -> sound-change fade -> Output -> Bypass -> Heat Shield <---------------+
+//
+// Control (harmony context, chord map, voices, Veil, smoothers) runs on a fixed
+// 32-sample grid of absolute sample time; everything else runs per sample. The
+// result does not depend on the host's block size.
+//
+// Sound changes (preset, A/B, Ripple, state load): beginSoundChange() fades the
+// output to the aligned dry vocal (30 ms). Once fully dry the owner writes the new
+// parameters and calls finishSoundChange(): voices, glides and levels snap to the
+// new sound (unheard) and it fades back in. This is the LowKei fade-to-dry fix
+// (Vessel, Starfire 1.0.4): no static on preset changes, loops or knob jumps.
+
+#include "ChordListener.h"
+#include "ChordMap.h"
+#include "EngineParams.h"
+#include "HeatShield.h"
+#include "TransportClock.h"
+#include "Veil.h"
+#include "VisualState.h"
+#include "VoiceEngine.h"
+
+#include <atomic>
+
+namespace siren
+{
+class SirenEngine
+{
+public:
+    static constexpr int kGrid = VoiceEngine::kGrid;
+    static constexpr float kFadeMs = 30.0f;
+    static constexpr double kMapLookaheadBeats = 0.125;   // a 32nd note: harmonies change on the chord
+
+    void prepare (double sampleRate);
+    void reset() noexcept;
+
+    void setParams (const EngineParams& p) noexcept;
+    const EngineParams& getParams() const noexcept { return params; }
+
+    /** Held MIDI notes (any order, up to 16). */
+    void setHeldNotes (const int* notes, int count) noexcept;
+
+    // --- Sound changes (see the header comment) ---
+    void beginSoundChange() noexcept { transitionWanted = true; }
+    bool isFullyDry() const noexcept { return fade <= 0.0f; }
+    void finishSoundChange() noexcept;
+
+    void process (float* left, float* right, int numSamples, const TransportInfo& transport,
+                  const float* sideL = nullptr, const float* sideR = nullptr) noexcept;
+
+    /** Voice latency (Live 3 ms or Studio 15 ms) + the Heat Shield lookahead. */
+    int getLatencySamples() const noexcept { return voice.getLatency() + shield.getLatencySamples(); }
+    /** Live (low latency) or Studio. Message thread, when the host is told (prepare / latency change). */
+    void setLiveLatency (bool live) noexcept;
+
+    // --- Chord Map (the song's chords on the timeline; session data) ---
+    ChordMap& getChordMap() noexcept { return map; }
+    const ChordMap& getChordMap() const noexcept { return map; }
+    /** Message thread: clears the map at the next control step (audio thread). */
+    void requestMapClear() noexcept { clearRequested.store (true); }
+    /** Message thread: stop learning while the map is replaced from a saved session. */
+    void suspendLearning (bool s) noexcept { learningSuspended.store (s); }
+
+    VisualState& getVisualState() noexcept { return visuals; }
+    const VisualState& getVisualState() const noexcept { return visuals; }
+
+    // Diagnostics for tests.
+    int getNonFiniteCount() const noexcept { return shield.getNonFiniteCount(); }
+    const VoiceEngine& getVoices() const noexcept { return voice; }
+    const ChordListener& getListener() const noexcept { return listener; }
+    int getChordInUse() const noexcept { return chordInUse; }
+    ChordSource getChordSource() const noexcept { return source; }
+    int getKeyInUse() const noexcept { return keyInUse; }
+    float getFade() const noexcept { return fade; }
+
+private:
+    void control (const TransportClock& clk, int indexInBlock) noexcept;
+    void buildVoiceParams() noexcept;
+    void publishVisuals() noexcept;
+
+    double sampleRate = 48000.0;
+    EngineParams params;
+    VoiceParams vp;
+    VoiceEngine voice;
+    ChordListener listener;
+    ChordMap map;
+    Veil veil;
+    HeatShield shield;
+    TransportClock clock;
+    VisualState visuals;
+
+    std::array<int, 16> held {};
+    int heldCount = 0;
+    std::atomic<bool> clearRequested { false }, learningSuspended { false };
+    bool frameReady = false, transitionWanted = false;
+    float fade = 1.0f, fadeStep = 0.001f;
+    std::int64_t absSample = 0;
+
+    int chordInUse = 0, keyInUse = -1, liveChord = 0, mapKey = -1, mapKeyCountdown = 0;
+    bool mapKeyDirty = true;
+    ChordSource source = ChordSource::None;
+    double ppqOut = 0.0;
+    bool playing = false;
+
+    // Dry path (stereo, delayed by the voice latency).
+    DelayLine dryL, dryR;
+
+    // Stack bus.
+    Svf lowCutL, lowCutR, sirenHp;
+    FirstOrderShelf airL, airR;
+    float lastLowCut = -1.0f, lastAir = -100.0f;
+    float glueEnv = 0.0f, glueGain = 1.0f, glueAtt = 0.01f, glueRel = 0.001f, glueMin = 1.0f;
+
+    Smoother inGain, outGain, dryAmt, wetAmt, bypassAmt, stackAmt, widthAmt, sirenAmt, hauntAmt, glueAmt;
+
+    // Analysis for the visuals.
+    EnvelopeFollower stackEnv, veilEnv;
+    float peakIn = 0.0f, peakOut = 0.0f, peakSide = 0.0f;
+    bool sideConnected = false, sideSignal = false;
+
+    std::array<float, kGrid> mono {}, stL {}, stR {}, sir {}, dry {};
+};
+} // namespace siren

@@ -1,0 +1,192 @@
+#include "ParameterLayout.h"
+#include "DSP/EngineParams.h"
+#include "DSP/PitchDetector.h"
+#include "DSP/Theory.h"
+
+namespace siren
+{
+namespace
+{
+    using APF   = juce::AudioParameterFloat;
+    using APB   = juce::AudioParameterBool;
+    using APC   = juce::AudioParameterChoice;
+    using API   = juce::AudioParameterInt;
+    using Attrs = juce::AudioParameterFloatAttributes;
+    using Group = juce::AudioProcessorParameterGroup;
+
+    juce::ParameterID id (const juce::String& s) { return { s, kParamVersion }; }
+
+    /** Number text. JUCE treats 0 decimal places as "default precision", so round explicitly. */
+    juce::String num (float v, int decimals) { return decimals <= 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals); }
+
+    /** Parses what the display shows ("1.05 kHz", "250 Hz", "85%", "-3 st") and bare numbers. */
+    float parse (const juce::String& text)
+    {
+        const auto t = text.trim();
+        const float v = t.getFloatValue();
+        return t.containsIgnoreCase ("khz") ? v * 1000.0f : v;
+    }
+
+    std::unique_ptr<APF> percent (const juce::String& pidStr, const juce::String& name, float def, float hi = 100.0f, float lo = 0.0f)
+    {
+        return std::make_unique<APF> (id (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
+                                      Attrs().withLabel ("%")
+                                          .withStringFromValueFunction ([] (float v, int) { return num (v, 0) + "%"; })
+                                          .withValueFromStringFunction (parse));
+    }
+
+    std::unique_ptr<APF> decibels (const juce::String& pidStr, const juce::String& name, float lo, float hi, float def)
+    {
+        return std::make_unique<APF> (id (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
+                                      Attrs().withLabel ("dB")
+                                          .withStringFromValueFunction ([] (float v, int) { return (v > 0.05f ? "+" : "") + num (v, 1) + " dB"; })
+                                          .withValueFromStringFunction (parse));
+    }
+
+    std::unique_ptr<APB> toggle (const juce::String& pidStr, const juce::String& name, bool def, bool automatable = true)
+    {
+        return std::make_unique<APB> (id (pidStr), name, def, juce::AudioParameterBoolAttributes().withAutomatable (automatable));
+    }
+
+    std::unique_ptr<APC> choice (const juce::String& pidStr, const juce::String& name, const juce::StringArray& items, int def,
+                                 bool automatable = true)
+    {
+        return std::make_unique<APC> (id (pidStr), name, items, def, juce::AudioParameterChoiceAttributes().withAutomatable (automatable));
+    }
+
+    std::unique_ptr<APF> ranged (const juce::String& pidStr, const juce::String& name, float lo, float hi, float def,
+                                 const juce::String& unit, float skewCentre = 0.0f, int decimals = 1, float step = 0.01f)
+    {
+        juce::NormalisableRange<float> range (lo, hi, step);
+        if (skewCentre > 0.0f) range.setSkewForCentre (skewCentre);
+        return std::make_unique<APF> (id (pidStr), name, range, def,
+                                      Attrs().withLabel (unit)
+                                          .withStringFromValueFunction (
+                                              [unit, decimals] (float v, int)
+                                              {
+                                                  if (unit == "Hz" && std::abs (v) >= 1000.0f) return juce::String (v / 1000.0f, 2) + " kHz";
+                                                  if (unit == "ms" && std::abs (v) >= 1000.0f) return juce::String (v / 1000.0f, 2) + " s";
+                                                  return num (v, decimals) + " " + unit;
+                                              })
+                                          .withValueFromStringFunction (
+                                              [unit] (const juce::String& text)
+                                              {
+                                                  const float v = parse (text);
+                                                  // "1.2 s" typed into a millisecond parameter.
+                                                  if (unit == "ms" && text.trim().endsWithIgnoreCase ("s") && ! text.containsIgnoreCase ("ms")) return v * 1000.0f;
+                                                  return v;
+                                              }));
+    }
+}
+
+juce::StringArray followNames()      { juce::StringArray s; for (auto* n : kFollowNames) s.add (n); return s; }
+juce::StringArray keyNames()         { juce::StringArray s { "Auto" }; for (int k = 0; k < 12; ++k) s.add (noteName (k)); return s; }
+juce::StringArray scaleNames()       { juce::StringArray s; for (const auto& d : kScales) s.add (d.name); return s; }
+juce::StringArray arrangementNames() { juce::StringArray s; for (const auto& d : kArrangements) s.add (d.name); return s; }
+juce::StringArray intervalNames()    { juce::StringArray s; for (const auto& d : kIntervals) s.add (d.name); return s; }
+juce::StringArray sirenPitchNames()  { juce::StringArray s; for (const auto& d : kSirenPitches) s.add (d.name); return s; }
+juce::StringArray rangeNames()       { juce::StringArray s; for (const auto& d : kRanges) s.add (d.name); return s; }
+juce::StringArray earNames()         { return { "Fast", "Normal", "Steady" }; }
+juce::StringArray mapModeNames()     { return { "Learn + Use", "Live Only", "Locked" }; }
+
+juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
+{
+    const EngineParams d;   // engine defaults = parameter defaults
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+
+    auto semis = [] (const juce::String& pidStr, const juce::String& name, float lo, float hi, float def)
+    {
+        return std::make_unique<APF> (id (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
+                                      Attrs().withLabel ("st")
+                                          .withStringFromValueFunction ([] (float v, int) { return (v > 0.05f ? "+" : "") + num (v, 1) + " st"; })
+                                          .withValueFromStringFunction (parse));
+    };
+
+    // --- Global ---
+    auto global = std::make_unique<Group> ("global", "Global", "|");
+    global->addChild (decibels (pid::inputGain, "Input", -24.0f, 24.0f, d.inputGainDb));
+    global->addChild (decibels (pid::outputGain, "Output", -24.0f, 12.0f, d.outputGainDb));
+    global->addChild (percent (pid::mix, "Mix", d.mix * 100.0f));
+    global->addChild (toggle (pid::bypass, "Bypass", false));
+    global->addChild (toggle (pid::heatShield, "Heat Shield", d.heatShield));
+    global->addChild (choice (pid::range, "Range", rangeNames(), d.range, false));
+    global->addChild (percent (pid::sensitivity, "Sensitivity", d.sensitivity * 100.0f));
+    global->addChild (std::make_unique<API> (id (pid::seed), "Variation", 1, 99, (int) d.seed,
+                                             juce::AudioParameterIntAttributes().withAutomatable (false)));
+    layout.add (std::move (global));
+
+    // --- Harmony ---
+    auto harmony = std::make_unique<Group> ("harmony", "Harmony", "|");
+    harmony->addChild (choice (pid::follow, "Follow", followNames(), (int) d.follow));
+    harmony->addChild (choice (pid::key, "Key", keyNames(), d.key));
+    harmony->addChild (choice (pid::scale, "Scale", scaleNames(), d.scale));
+    harmony->addChild (choice (pid::arrangement, "Arrangement", arrangementNames(), d.arrangement));
+    harmony->addChild (std::make_unique<API> (id (pid::voices), "Voices", 1, kNumHarmonies, d.voices));
+    harmony->addChild (percent (pid::tightness, "Tightness", d.tightness * 100.0f));
+    harmony->addChild (ranged (pid::glide, "Glide", 0.0f, 300.0f, d.glideMs, "ms", 60.0f, 0, 1.0f));
+    harmony->addChild (choice (pid::ear, "Ear", earNames(), d.ear));
+    harmony->addChild (choice (pid::mapMode, "Chord Map", mapModeNames(), (int) d.mapMode));
+    layout.add (std::move (harmony));
+
+    // --- Voices ---
+    for (int v = 0; v < kNumHarmonies; ++v)
+    {
+        const auto& s = d.voice[(size_t) v];
+        const juce::String n = "Voice " + juce::String (v + 1) + " ";
+        auto g = std::make_unique<Group> ("voice" + juce::String (v + 1), "Voice " + juce::String (v + 1), "|");
+        g->addChild (choice (pid::interval (v), n + "Interval", intervalNames(), s.interval));
+        g->addChild (std::make_unique<API> (id (pid::shift (v)), n + "Shift", -24, 24, s.shift,
+                                            juce::AudioParameterIntAttributes().withLabel ("st")
+                                                .withStringFromValueFunction ([] (int x, int) { return (x > 0 ? "+" : "") + juce::String (x) + " st"; })
+                                                .withValueFromStringFunction ([] (const juce::String& t) { return t.getIntValue(); })));
+        g->addChild (percent (pid::level (v), n + "Level", s.level * 100.0f));
+        g->addChild (std::make_unique<APF> (id (pid::pan (v)), n + "Pan", juce::NormalisableRange<float> (-100.0f, 100.0f, 0.1f), s.pan * 100.0f,
+                                            Attrs().withLabel ("%")
+                                                .withStringFromValueFunction ([] (float x, int) {
+                                                    if (std::abs (x) < 0.5f) return juce::String ("C");
+                                                    return num (std::abs (x), 0) + (x < 0.0f ? " L" : " R"); })
+                                                .withValueFromStringFunction ([] (const juce::String& t) {
+                                                    const float x = t.getFloatValue();
+                                                    return t.containsIgnoreCase ("l") ? -std::abs (x) : x; })));
+        g->addChild (semis (pid::formant (v), n + "Formant", -12.0f, 12.0f, s.formant));
+        g->addChild (toggle (pid::mute (v), n + "Mute", s.mute));
+        layout.add (std::move (g));
+    }
+
+    // --- Ensemble ---
+    auto ens = std::make_unique<Group> ("ensemble", "Ensemble", "|");
+    ens->addChild (percent (pid::humanize, "Humanize", d.humanize * 100.0f));
+    ens->addChild (percent (pid::choir, "Choir", d.choir * 100.0f));
+    ens->addChild (semis (pid::character, "Character", -6.0f, 6.0f, d.characterSemis));
+    layout.add (std::move (ens));
+
+    // --- Double ---
+    auto dbl = std::make_unique<Group> ("double", "Double", "|");
+    dbl->addChild (percent (pid::dblLevel, "Double", d.doubleLevel * 100.0f));
+    dbl->addChild (ranged (pid::dblDetune, "Double Detune", 0.0f, 30.0f, d.doubleDetuneCents, "ct", 0.0f, 1, 0.1f));
+    dbl->addChild (ranged (pid::dblDelay, "Double Delay", 4.0f, 60.0f, d.doubleDelayMs, "ms", 20.0f, 1, 0.1f));
+    dbl->addChild (percent (pid::dblSpread, "Double Spread", d.doubleSpread * 100.0f));
+    layout.add (std::move (dbl));
+
+    // --- Siren ---
+    auto sir = std::make_unique<Group> ("siren", "Siren", "|");
+    sir->addChild (percent (pid::sirenLevel, "Siren", d.sirenLevel * 100.0f));
+    sir->addChild (choice (pid::sirenPitch, "Siren Pitch", sirenPitchNames(), d.sirenPitch));
+    sir->addChild (percent (pid::sirenAir, "Siren Air", d.sirenAir * 100.0f));
+    sir->addChild (percent (pid::sirenDrift, "Siren Drift", d.sirenDrift * 100.0f));
+    sir->addChild (ranged (pid::sirenSpace, "Space", 1.0f, 20.0f, d.sirenSpaceS, "s", 5.0f, 1, 0.01f));
+    sir->addChild (percent (pid::sirenHaunt, "Haunt", d.sirenHaunt * 100.0f));
+    layout.add (std::move (sir));
+
+    // --- Stack bus ---
+    auto stack = std::make_unique<Group> ("stack", "Stack", "|");
+    stack->addChild (percent (pid::stackLevel, "Stack", d.stackLevel * 100.0f, 150.0f));
+    stack->addChild (ranged (pid::stackLowCut, "Stack Low Cut", 20.0f, 800.0f, d.stackLowCutHz, "Hz", 150.0f, 0, 1.0f));
+    stack->addChild (decibels (pid::stackAir, "Stack Air", -6.0f, 9.0f, d.stackAirDb));
+    stack->addChild (percent (pid::stackGlue, "Glue", d.stackGlue * 100.0f));
+    stack->addChild (percent (pid::stackWidth, "Width", d.stackWidth * 100.0f, 200.0f));
+    layout.add (std::move (stack));
+
+    return layout;
+}
+} // namespace siren

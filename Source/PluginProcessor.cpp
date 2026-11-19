@@ -1,0 +1,621 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Params/ParameterLayout.h"
+
+#include <optional>
+
+namespace
+{
+    // Helpers for the binding table (plain function pointers: no allocation, no captures).
+    float pct (float v) noexcept { return v * 0.01f; }
+    bool  on  (float v) noexcept { return v >= 0.5f; }
+    int   idx (float v) noexcept { return (int) std::lround (v); }
+
+    /** One Ripple rule: a parameter and its musical range in displayed units. A rule with
+        `chance` > 0 is a switch that turns on with that probability. `steps` lists allowed
+        values (used instead of the range when not empty). */
+    struct Rule
+    {
+        juce::String id;
+        float lo, hi;
+        float chance = 0.0f;
+        std::vector<float> steps {};
+    };
+
+    const std::vector<Rule>& rulesFor (int group)
+    {
+        namespace P = siren::pid;
+        static const std::array<std::vector<Rule>, SirenProcessor::kNumGroups> rules {{
+            /* Harmony */  { { P::arrangement, 0, 0, 0.0f, { 1, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9 } },
+                             { P::voices, 0, 0, 0.0f, { 1, 2, 2, 3, 3, 4 } },
+                             { P::tightness, 10, 70 }, { P::glide, 15, 120 } },
+            /* Voices */   { { P::level (0), 55, 95 }, { P::level (1), 45, 90 }, { P::level (2), 40, 85 }, { P::level (3), 40, 85 },
+                             { P::pan (0), -70, -20 }, { P::pan (1), 20, 70 }, { P::pan (2), -45, 45 }, { P::pan (3), -45, 45 },
+                             { P::formant (0), -1.5f, 1.5f }, { P::formant (1), -1.5f, 1.5f }, { P::formant (2), -2, 1 }, { P::formant (3), -3, 0 } },
+            /* Ensemble */ { { P::humanize, 15, 75 }, { P::choir, 0, 0, 0.0f, { 0, 0, 20, 40, 70 } }, { P::character, -2.5f, 2.5f } },
+            /* Double */   { { P::dblLevel, 0, 0, 0.0f, { 0, 0, 30, 45, 60 } }, { P::dblDetune, 4, 16 }, { P::dblDelay, 10, 32 },
+                             { P::dblSpread, 50, 100 } },
+            /* Siren */    { { P::sirenLevel, 0, 0, 0.0f, { 0, 0, 0, 25, 45 } }, { P::sirenPitch, 0, 0, 0.0f, { 0, 0, 1, 2, 3, 4 } },
+                             { P::sirenAir, 20, 80 }, { P::sirenDrift, 10, 60 }, { P::sirenSpace, 4, 14 },
+                             { P::sirenHaunt, 0, 0, 0.0f, { 0, 0, 15, 30 } } },
+            /* Stack */    { { P::stackLevel, 60, 95 }, { P::stackLowCut, 80, 260 }, { P::stackAir, 0, 4 }, { P::stackGlue, 10, 60 },
+                             { P::stackWidth, 80, 170 } },
+        }};
+        return rules[(size_t) juce::jlimit (0, SirenProcessor::kNumGroups - 1, group)];
+    }
+}
+
+juce::String SirenProcessor::groupName (int group)
+{
+    static const juce::StringArray names { "Harmony", "Voices", "Ensemble", "Double", "Siren", "Stack" };
+    return names[juce::jlimit (0, kNumGroups - 1, group)];
+}
+
+SirenProcessor::SirenProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                          .withInput  ("Beat (Sidechain)", juce::AudioChannelSet::stereo(), false)),
+      apvts (*this, nullptr, siren::state::kRootType, siren::createParameterLayout()),
+      presets (apvts, &soundGate),
+      midiLearn (*this)
+{
+    using E = siren::EngineParams;
+    auto bind = [this] (const juce::String& id, void (*apply) (E&, float, int), int index = 0)
+    {
+        auto* v = apvts.getRawParameterValue (id);
+        jassert (v != nullptr); // every ID used here must exist in the layout
+        bindings.push_back ({ v, apply, index });
+    };
+    namespace P = siren::pid;
+
+    // --- Global ---
+    bind (P::inputGain,   [] (E& e, float v, int) { e.inputGainDb = v; });
+    bind (P::outputGain,  [] (E& e, float v, int) { e.outputGainDb = v; });
+    bind (P::mix,         [] (E& e, float v, int) { e.mix = pct (v); });
+    bind (P::bypass,      [] (E& e, float v, int) { e.bypass = on (v); });
+    bind (P::heatShield,  [] (E& e, float v, int) { e.heatShield = on (v); });
+    bind (P::range,       [] (E& e, float v, int) { e.range = idx (v); });
+    bind (P::sensitivity, [] (E& e, float v, int) { e.sensitivity = pct (v); });
+    bind (P::seed,        [] (E& e, float v, int) { e.seed = (uint32_t) juce::jmax (1, idx (v)); });
+
+    // --- Harmony ---
+    bind (P::follow,      [] (E& e, float v, int) { e.follow = (siren::Follow) juce::jlimit (0, siren::kNumFollow - 1, idx (v)); });
+    bind (P::key,         [] (E& e, float v, int) { e.key = juce::jlimit (0, 12, idx (v)); });
+    bind (P::scale,       [] (E& e, float v, int) { e.scale = juce::jlimit (0, siren::kNumScales - 1, idx (v)); });
+    bind (P::arrangement, [] (E& e, float v, int) { e.arrangement = juce::jlimit (0, siren::kNumArrangements - 1, idx (v)); });
+    bind (P::voices,      [] (E& e, float v, int) { e.voices = juce::jlimit (1, siren::kNumHarmonies, idx (v)); });
+    bind (P::tightness,   [] (E& e, float v, int) { e.tightness = pct (v); });
+    bind (P::glide,       [] (E& e, float v, int) { e.glideMs = v; });
+    bind (P::ear,         [] (E& e, float v, int) { e.ear = juce::jlimit (0, 2, idx (v)); });
+    bind (P::mapMode,     [] (E& e, float v, int) { e.mapMode = (siren::MapMode) juce::jlimit (0, siren::kNumMapModes - 1, idx (v)); });
+
+    // --- Voices ---
+    for (int k = 0; k < siren::kNumHarmonies; ++k)
+    {
+        bind (P::interval (k), [] (E& e, float v, int i) { e.voice[(size_t) i].interval = juce::jlimit (0, siren::kNumIntervals - 1, idx (v)); }, k);
+        bind (P::shift (k),    [] (E& e, float v, int i) { e.voice[(size_t) i].shift = juce::jlimit (-24, 24, idx (v)); }, k);
+        bind (P::level (k),    [] (E& e, float v, int i) { e.voice[(size_t) i].level = pct (v); }, k);
+        bind (P::pan (k),      [] (E& e, float v, int i) { e.voice[(size_t) i].pan = pct (v); }, k);
+        bind (P::formant (k),  [] (E& e, float v, int i) { e.voice[(size_t) i].formant = v; }, k);
+        bind (P::mute (k),     [] (E& e, float v, int i) { e.voice[(size_t) i].mute = on (v); }, k);
+    }
+
+    // --- Ensemble ---
+    bind (P::humanize,    [] (E& e, float v, int) { e.humanize = pct (v); });
+    bind (P::choir,       [] (E& e, float v, int) { e.choir = pct (v); });
+    bind (P::character,   [] (E& e, float v, int) { e.characterSemis = v; });
+
+    // --- Double ---
+    bind (P::dblLevel,    [] (E& e, float v, int) { e.doubleLevel = pct (v); });
+    bind (P::dblDetune,   [] (E& e, float v, int) { e.doubleDetuneCents = v; });
+    bind (P::dblDelay,    [] (E& e, float v, int) { e.doubleDelayMs = v; });
+    bind (P::dblSpread,   [] (E& e, float v, int) { e.doubleSpread = pct (v); });
+
+    // --- Siren ---
+    bind (P::sirenLevel,  [] (E& e, float v, int) { e.sirenLevel = pct (v); });
+    bind (P::sirenPitch,  [] (E& e, float v, int) { e.sirenPitch = juce::jlimit (0, siren::kNumSirenPitches - 1, idx (v)); });
+    bind (P::sirenAir,    [] (E& e, float v, int) { e.sirenAir = pct (v); });
+    bind (P::sirenDrift,  [] (E& e, float v, int) { e.sirenDrift = pct (v); });
+    bind (P::sirenSpace,  [] (E& e, float v, int) { e.sirenSpaceS = v; });
+    bind (P::sirenHaunt,  [] (E& e, float v, int) { e.sirenHaunt = pct (v); });
+
+    // --- Stack ---
+    bind (P::stackLevel,  [] (E& e, float v, int) { e.stackLevel = pct (v); });
+    bind (P::stackLowCut, [] (E& e, float v, int) { e.stackLowCutHz = v; });
+    bind (P::stackAir,    [] (E& e, float v, int) { e.stackAirDb = v; });
+    bind (P::stackGlue,   [] (E& e, float v, int) { e.stackGlue = pct (v); });
+    bind (P::stackWidth,  [] (E& e, float v, int) { e.stackWidth = pct (v); });
+
+    // Every automatable parameter must be bound, or it would silently do nothing.
+    jassert ((int) bindings.size() == getParameters().size());
+
+    bypassParam = apvts.getParameter (P::bypass);
+
+    siren::state::migrate (apvts.state);
+    apvts.state.setProperty (siren::state::kUiMode, "easy", nullptr);
+    apvts.state.setProperty (siren::state::kPresetName, "Init", nullptr);
+
+    slots[0] = slots[1] = captureValues();
+
+    // After a host load: snap each parameter to its exact saved value (see PresetManager).
+    stateGuard.onApplied = [this] { siren::PresetManager::syncParametersToState (apvts); };
+    startTimerHz (30);
+}
+
+SirenProcessor::~SirenProcessor()
+{
+    stopTimer();
+}
+
+bool SirenProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    // Main: stereo in/out, or mono in/out.
+    const auto out = layouts.getMainOutputChannelSet();
+    if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono()) return false;
+    if (layouts.getMainInputChannelSet() != out) return false;
+
+    // Sidechain (optional): disabled, mono or stereo.
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto sc = layouts.getChannelSet (true, 1);
+        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo()) return false;
+    }
+    return true;
+}
+
+void SirenProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+    scratch.setSize (4, juce::jmax (1, samplesPerBlock));
+    noteOn = {};
+    updateEngineParams();
+    seenSoundChange = soundGate.current();   // a change made while stopped is simply current now
+    holdingSound = false;
+    liveLatencyActive = liveLatencyWanted.load();
+    engineParams.liveLatency = liveLatencyActive;
+    engine.setParams (engineParams);
+    engine.prepare (sampleRate);
+    audition.prepare (sampleRate);
+    beatAudition.prepare (sampleRate);
+    setLatencySamples (engine.getLatencySamples());
+}
+
+siren::TransportInfo SirenProcessor::readTransport() const
+{
+    siren::TransportInfo t;
+    if (auto* head = getPlayHead())
+        if (const auto pos = head->getPosition())
+        {
+            if (const auto bpm = pos->getBpm())         t.bpm = *bpm;
+            if (const auto ppq = pos->getPpqPosition()) { t.ppqAtBlockStart = *ppq; t.hasPpq = true; }
+            t.isPlaying = pos->getIsPlaying();
+        }
+    return t;
+}
+
+void SirenProcessor::updateEngineParams() noexcept
+{
+    auto& p = engineParams;   // every bound field is overwritten below
+    for (const auto& b : bindings)
+        b.apply (p, b.value->load (std::memory_order_relaxed), b.index);
+    p.liveLatency = liveLatencyActive;
+    engine.setParams (p);
+}
+
+void SirenProcessor::updateSound() noexcept
+{
+    // A sound change (preset, program, A/B, Ripple, state load) was started or made since the
+    // last swap: keep the old settings and fade to the dry vocal; once fully dry and every new
+    // value is written, take them all at once (voices snap, unheard) and fade back in.
+    const uint32_t change = soundGate.current();
+    if (! holdingSound && change != seenSoundChange)
+    {
+        holdingSound = true;
+        engine.beginSoundChange();
+    }
+    if (! holdingSound) { updateEngineParams(); return; }
+
+    if (! soundGate.busy() && engine.isFullyDry())
+    {
+        seenSoundChange = soundGate.current();
+        holdingSound = false;
+        updateEngineParams();
+        engine.finishSoundChange();
+    }
+}
+
+void SirenProcessor::handleMidi (const juce::MidiBuffer& midi) noexcept
+{
+    bool changed = false;
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        if (m.isNoteOn()) { noteOn[(size_t) m.getNoteNumber()] = true; changed = true; }
+        else if (m.isNoteOff()) { noteOn[(size_t) m.getNoteNumber()] = false; changed = true; }
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { noteOn = {}; changed = true; }
+        else if (m.isController()) midiLearn.handleCc (m.getControllerNumber(), m.getControllerValue());
+    }
+    if (! changed) return;
+    std::array<int, 16> held {};
+    int count = 0;
+    for (int note = 0; note < 128 && count < (int) held.size(); ++note)
+        if (noteOn[(size_t) note]) held[(size_t) count++] = note;
+    engine.setHeldNotes (held.data(), count);
+}
+
+void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int n = buffer.getNumSamples();
+    handleMidi (midi);
+    if (n == 0) return;
+
+    // Latency mode change (Settings menu or a loaded session): the host was told on the
+    // message thread; the voices restart on the new grid.
+    if (const bool want = liveLatencyWanted.load(); want != liveLatencyActive)
+    {
+        liveLatencyActive = want;
+        engine.setLiveLatency (want);
+    }
+
+    auto mainIn = getBusBuffer (buffer, true, 0);
+    auto mainOut = getBusBuffer (buffer, false, 0);
+    const int channels = mainOut.getNumChannels();
+    for (int c = mainIn.getNumChannels(); c < channels; ++c) mainOut.clear (c, 0, n);
+    if (channels == 0) return;
+
+    updateSound();
+
+    // Grow scratch only if a host exceeds its announced block size (rare, but some do).
+    if (scratch.getNumSamples() < n) scratch.setSize (4, n, false, false, true);
+
+    // Sidechain: the beat (if the host enabled and fed the bus).
+    const float* scL = nullptr;
+    const float* scR = nullptr;
+    if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled())
+    {
+        auto side = getBusBuffer (buffer, true, 1);
+        if (side.getNumChannels() > 0)
+        {
+            scL = side.getReadPointer (0);
+            scR = side.getReadPointer (side.getNumChannels() > 1 ? 1 : 0);
+        }
+    }
+
+    auto* l = mainOut.getWritePointer (0);
+    auto* r = channels >= 2 ? mainOut.getWritePointer (1) : scratch.getWritePointer (0);
+    if (channels < 2) std::copy (l, l + n, r);
+
+    // Standalone: the vocal file plays as the input, the beat file into the sidechain (and
+    // into the output after processing, so you hear what Siren follows).
+    float* beatL = nullptr;
+    float* beatR = nullptr;
+    if (isStandalone())
+    {
+        audition.render (l, r, n);
+        beatL = scratch.getWritePointer (1);
+        beatR = scratch.getWritePointer (2);
+        if (beatAudition.render (beatL, beatR, n)) { scL = beatL; scR = beatR; }
+        else beatL = beatR = nullptr;
+    }
+
+    const auto transport = readTransport();
+    engine.process (l, r, n, transport, scL, scR);
+
+    if (beatL != nullptr)
+        for (int i = 0; i < n; ++i) { l[i] += 0.8f * beatL[i]; r[i] += 0.8f * beatR[i]; }
+    if (channels < 2)
+        for (int i = 0; i < n; ++i) l[i] = 0.5f * (l[i] + r[i]);
+}
+
+void SirenProcessor::timerCallback()
+{
+    midiLearn.applyPending();
+}
+
+juce::AudioProcessorEditor* SirenProcessor::createEditor()
+{
+    return new SirenEditor (*this);
+}
+
+// --- Session settings ----------------------------------------------------------------------
+void SirenProcessor::setMixLocked (bool locked)
+{
+    mixLocked.store (locked);
+    apvts.state.setProperty (siren::state::kMixLock, locked, nullptr);
+}
+
+void SirenProcessor::setLiveLatency (bool live)
+{
+    if (liveLatencyWanted.exchange (live) == live) return;
+    apvts.state.setProperty (siren::state::kLiveLatency, live, nullptr);
+    // The engine switches at the next block; the host is told now. Voice latency (Live 3 ms,
+    // Studio 15 ms) plus the Heat Shield lookahead.
+    const int voiceLatency = juce::jmax (16, (int) std::lround (currentSampleRate * (live ? 0.003 : 0.015)));
+    setLatencySamples (voiceLatency + engine.getLatencySamples() - engine.getVoices().getLatency());
+}
+
+void SirenProcessor::clearChordMap()
+{
+    engine.requestMapClear();
+}
+
+void SirenProcessor::restoreLockedMix (float mixValue)
+{
+    if (! isMixLocked()) return;
+    if (auto* p = apvts.getParameter (siren::pid::mix); p != nullptr && std::abs (p->getValue() - mixValue) > 1.0e-7f)
+        p->setValueNotifyingHost (mixValue);
+}
+
+// --- A/B compare and morph ------------------------------------------------------------------
+bool SirenProcessor::isSoundParameter (int index) const
+{
+    const auto& params = getParameters();
+    if (! juce::isPositiveAndBelow (index, params.size()) || params[index] == bypassParam) return false;
+    if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[index]))
+    {
+        if (siren::pid::isPerformance (withId->paramID) || siren::pid::isSetup (withId->paramID)) return false;
+        if (isMixLocked() && withId->paramID == siren::pid::mix) return false;
+    }
+    return true;
+}
+
+std::vector<float> SirenProcessor::captureValues() const
+{
+    std::vector<float> v;
+    for (auto* p : getParameters()) v.push_back (p->getValue());
+    return v;
+}
+
+void SirenProcessor::applyValues (const std::vector<float>& values)
+{
+    const auto& params = getParameters();
+    for (int i = 0; i < params.size() && i < (int) values.size(); ++i)
+    {
+        if (! isSoundParameter (i)) continue;   // compare never toggles bypass or the setup
+        if (std::abs (params[i]->getValue() - values[(size_t) i]) > 1.0e-7f)
+            params[i]->setValueNotifyingHost (values[(size_t) i]);
+    }
+}
+
+void SirenProcessor::selectSlot (int slot)
+{
+    slot = juce::jlimit (0, 1, slot);
+    const int current = activeSlot.load();
+    if (slot == current) return;
+    std::vector<float> recall;
+    {
+        const juce::ScopedLock sl (sessionLock);
+        slots[(size_t) current] = captureValues();
+        if (! slotUsed[(size_t) slot])
+        {
+            // First visit: start from the current sound rather than Init, so nothing is lost.
+            slots[(size_t) slot] = slots[(size_t) current];
+            slotUsed[(size_t) slot] = true;
+        }
+        recall = slots[(size_t) slot];
+    }
+    activeSlot.store (slot);
+    lowkei::SoundChangeGate::Scope change (soundGate);   // A/B switch: fade, swap, fade
+    applyValues (recall);   // outside the lock: the host hears about each change
+}
+
+void SirenProcessor::copyActiveToOtherSlot()
+{
+    const juce::ScopedLock sl (sessionLock);
+    const int current = activeSlot.load();
+    slots[(size_t) current] = captureValues();
+    slots[(size_t) (1 - current)] = slots[(size_t) current];
+    slotUsed = { true, true };
+}
+
+void SirenProcessor::morph (float amount)
+{
+    // No sound-change gate: morphing is a continuous gesture. Levels and formants glide; an
+    // arrangement or interval that flips at the half-way point glides to its new note.
+    amount = juce::jlimit (0.0f, 1.0f, amount);
+    const auto& params = getParameters();
+    std::array<std::vector<float>, 2> ab;
+    {
+        const juce::ScopedLock sl (sessionLock);
+        ab = slots;
+    }
+    std::vector<float> out (ab[0].size());
+    for (size_t i = 0; i < out.size() && i < (size_t) params.size() && i < ab[1].size(); ++i)
+    {
+        const float a = ab[0][i], b = ab[1][i];
+        const bool stepped = params[(int) i]->isDiscrete() || params[(int) i]->isBoolean();
+        out[i] = stepped ? (amount < 0.5f ? a : b) : a + (b - a) * amount;
+    }
+    applyValues (out);
+}
+
+// --- Ripple ------------------------------------------------------------------------------------
+void SirenProcessor::setGroupLocked (int group, bool locked) noexcept
+{
+    if (! juce::isPositiveAndBelow (group, (int) kNumGroups)) return;
+    if (locked) lockMask.fetch_or (1 << group);
+    else        lockMask.fetch_and (~(1 << group));
+}
+
+void SirenProcessor::ripple (juce::int64 seed)
+{
+    juce::Random rng (seed != 0 ? seed : juce::Time::currentTimeMillis());
+    lowkei::SoundChangeGate::Scope change (soundGate);   // a new sound: fade, swap, fade
+    for (int g = 0; g < kNumGroups; ++g)
+    {
+        if (isGroupLocked (g)) continue;
+        for (const auto& rule : rulesFor (g))
+        {
+            auto* p = apvts.getParameter (rule.id);
+            jassert (p != nullptr);
+            if (p == nullptr) continue;
+            float v;
+            if (rule.chance > 0.0f)             v = rng.nextFloat() < rule.chance ? 1.0f : 0.0f;
+            else if (! rule.steps.empty())      v = rule.steps[(size_t) rng.nextInt ((int) rule.steps.size())];
+            else                                v = rule.lo + (rule.hi - rule.lo) * rng.nextFloat();
+            if (p->isDiscrete() && rule.chance <= 0.0f) v = std::round (v);
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (v));
+            p->endChangeGesture();
+        }
+    }
+    apvts.state.setProperty (siren::state::kPresetName, "Ripple", nullptr);
+    apvts.state.setProperty (siren::state::kFactoryIndex, -1, nullptr);
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+}
+
+// --- Session state (MIDI map, A/B slots, locks, Mix Lock, Latency, Chord Map) ------------------
+void SirenProcessor::writeSessionState (juce::ValueTree& root) const
+{
+    root.setProperty (siren::state::kMixLock, isMixLocked(), nullptr);
+    root.setProperty (siren::state::kLiveLatency, isLiveLatency(), nullptr);
+
+    auto compare = root.getOrCreateChildWithName (siren::state::kCompare, nullptr);
+    compare.removeAllChildren (nullptr);
+    const int active = activeSlot.load();
+    compare.setProperty (siren::state::kActive, active, nullptr);
+
+    // The active slot is the live sound (saved as parameters); store the other one if it was used.
+    const int other = 1 - active;
+    {
+        const juce::ScopedLock sl (sessionLock);
+        if (slotUsed[(size_t) other])
+        {
+            juce::ValueTree slot (siren::state::kSlot);
+            slot.setProperty (siren::state::kIndex, other, nullptr);
+            const auto& params = getParameters();
+            for (int i = 0; i < params.size() && i < (int) slots[(size_t) other].size(); ++i)
+                if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]))
+                    slot.setProperty (withId->paramID, slots[(size_t) other][(size_t) i], nullptr);
+            compare.appendChild (slot, nullptr);
+        }
+    }
+
+    juce::StringArray locked;
+    for (int g = 0; g < kNumGroups; ++g)
+        if (isGroupLocked (g)) locked.add (groupName (g));
+    auto locks = root.getOrCreateChildWithName (siren::state::kLocks, nullptr);
+    locks.setProperty (siren::state::kGroups, locked.joinIntoString (","), nullptr);
+
+    auto chordMap = root.getOrCreateChildWithName (siren::state::kChordMap, nullptr);
+    chordMap.setProperty (siren::state::kData, juce::String (engine.getChordMap().serialise()), nullptr);
+}
+
+void SirenProcessor::readSessionState (const juce::ValueTree& root)
+{
+    mixLocked.store ((bool) root.getProperty (siren::state::kMixLock, false));
+    setLiveLatency ((bool) root.getProperty (siren::state::kLiveLatency, false));
+
+    int mask = 0;
+    const auto locked = juce::StringArray::fromTokens (root.getChildWithName (siren::state::kLocks).getProperty (siren::state::kGroups).toString(), ",", {});
+    for (int g = 0; g < kNumGroups; ++g)
+        if (locked.contains (groupName (g))) mask |= 1 << g;
+    lockMask.store (mask);
+
+    // The Chord Map: learning pauses while the map is replaced.
+    {
+        const auto data = root.getChildWithName (siren::state::kChordMap).getProperty (siren::state::kData).toString();
+        engine.suspendLearning (true);
+        engine.getChordMap().deserialise (data.toStdString());
+        engine.suspendLearning (false);
+    }
+
+    const auto live = captureValues();
+    const auto compare = root.getChildWithName (siren::state::kCompare);
+    const bool hasOther = compare.isValid() && compare.getChildWithName (siren::state::kSlot).isValid();
+    const int active = hasOther ? juce::jlimit (0, 1, (int) compare.getProperty (siren::state::kActive, 0)) : 0;
+
+    std::vector<float> otherValues = live;   // parameters missing from an older save keep the live value
+    if (hasOther)
+    {
+        const auto slot = compare.getChildWithName (siren::state::kSlot);
+        const auto& params = getParameters();
+        for (int i = 0; i < params.size(); ++i)
+            if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (params[i]))
+                if (slot.hasProperty (withId->paramID))
+                    otherValues[(size_t) i] = juce::jlimit (0.0f, 1.0f, (float) slot.getProperty (withId->paramID));
+    }
+
+    const juce::ScopedLock sl (sessionLock);
+    slots[(size_t) active] = live;
+    slots[(size_t) (1 - active)] = hasOther ? otherValues : live;
+    slotUsed = { true, hasOther };
+    activeSlot.store (active);
+}
+
+// --- Programs ---------------------------------------------------------------------------------
+int SirenProcessor::getNumPrograms()                      { return presets.numFactoryPresets(); }
+int SirenProcessor::getCurrentProgram()                   { return juce::jmax (0, presets.currentFactoryIndex()); }
+const juce::String SirenProcessor::getProgramName (int i) { return presets.factoryName (i); }
+
+void SirenProcessor::setCurrentProgram (int index)
+{
+    loadFactoryPreset (index);
+}
+
+void SirenProcessor::loadFactoryPreset (int index)
+{
+    const float mix = apvts.getParameter (siren::pid::mix)->getValue();
+    {
+        lowkei::SoundChangeGate::Scope change (soundGate);
+        presets.loadFactory (index);
+        restoreLockedMix (mix);
+    }
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+}
+
+bool SirenProcessor::loadUserPreset (const juce::File& file)
+{
+    const float mix = apvts.getParameter (siren::pid::mix)->getValue();
+    {
+        lowkei::SoundChangeGate::Scope change (soundGate);
+        if (! presets.loadUser (file)) return false;
+        restoreLockedMix (mix);
+    }
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    return true;
+}
+
+// --- View mode --------------------------------------------------------------------------------
+bool SirenProcessor::isProMode() const { return apvts.state.getProperty (siren::state::kUiMode).toString() == "pro"; }
+void SirenProcessor::setProMode (bool pro) { apvts.state.setProperty (siren::state::kUiMode, pro ? "pro" : "easy", nullptr); }
+
+// --- State ------------------------------------------------------------------------------------
+void SirenProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    // Every parameter is saved exactly: hosts and validators require state to round-trip
+    // bit-for-bit (undo, session compare).
+    auto tree = stateGuard.getState();   // safe on any thread (see StateGuard.h)
+    midiLearn.writeState (tree);
+    writeSessionState (tree);
+    if (auto xml = tree.createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void SirenProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (stateGuard.stateType()))
+        {
+            auto tree = juce::ValueTree::fromXml (*xml);
+            siren::state::migrate (tree);
+            // Parameters at once; apvts.state itself on the message thread (onApplied).
+            // Some hosts (Serato's own preset browser among them) load sounds this way while
+            // playing, so it is a sound change like any preset.
+            {
+                lowkei::SoundChangeGate::Scope change (soundGate);
+                stateGuard.setState (tree);
+            }
+            // Session data from the incoming tree, never the live one: both are thread-safe.
+            midiLearn.readState (tree);
+            readSessionState (tree);
+            updateHostDisplay (ChangeDetails().withProgramChanged (true));
+        }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new SirenProcessor();
+}

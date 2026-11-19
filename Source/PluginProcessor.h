@@ -1,0 +1,177 @@
+#pragma once
+// Siren audio processor: bridges JUCE (parameters, buses, state, presets,
+// MIDI, host transport) to the JUCE-free SirenEngine.
+//
+// Threading: parameters reach the audio thread through APVTS atomics, bound
+// once into a table of plain function pointers. MIDI-learned CC values are
+// applied on the message thread so hosts record them as normal automation. The
+// ValueTree is only touched on the message thread (StateGuard).
+//
+// Sound changes (preset, program, A/B, Ripple, state load) are bracketed by a
+// SoundChangeGate. The audio thread keeps playing the old settings while the
+// output fades to the aligned dry vocal, takes every new value at once, snaps
+// the voices, and fades the new sound in (the LowKei fade-to-dry fix).
+//
+// Buses: stereo or mono in/out, plus an optional stereo sidechain: the beat
+// that Beat mode listens to. MIDI: held notes drive MIDI Chord and MIDI Notes
+// modes (any channel); CCs feed MIDI learn.
+//
+// Session data (never in presets): the view mode, Mix Lock, Latency, the MIDI
+// map, A/B, Ripple locks and the Chord Map (the song's chords on the timeline).
+
+#include "Audition/AuditionPlayer.h"
+#include "DSP/SirenEngine.h"
+#include "Presets/PresetManager.h"
+#include "State/MidiLearn.h"
+#include "State/SoundChangeGate.h"
+#include "State/StateGuard.h"
+#include "State/StateSchema.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+class SirenProcessor final : public juce::AudioProcessor,
+                             private juce::Timer
+{
+public:
+    /** Ripple randomizer groups (each can be locked). */
+    enum Group : int { GHarmony = 0, GVoices, GEnsemble, GDouble, GSiren, GStack, kNumGroups };
+    static juce::String groupName (int group);
+
+    SirenProcessor();
+    ~SirenProcessor() override;
+
+    // Audio
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    /** Host bypass drives the engine's soft bypass (no click). */
+    juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
+
+    // Editor
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    // Info
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool   acceptsMidi() const override  { return true; }    // MIDI Chord / MIDI Notes, MIDI learn
+    bool   producesMidi() const override { return false; }
+    bool   isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 20.0; }   // the longest Veil
+
+    // Programs = factory presets, so hosts' own preset menus list them too.
+    int  getNumPrograms() override;
+    int  getCurrentProgram() override;
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
+    void changeProgramName (int, const juce::String&) override {}
+
+    // State
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
+    siren::PresetManager& getPresets() noexcept            { return presets; }
+    siren::MidiLearn& getMidiLearn() noexcept              { return midiLearn; }
+    siren::VisualState& getVisualState() noexcept          { return engine.getVisualState(); }
+    const siren::SirenEngine& getEngine() const noexcept   { return engine; }
+    siren::SirenEngine& getEngine() noexcept               { return engine; }
+    siren::AuditionPlayer& getAudition() noexcept          { return audition; }
+    /** Standalone only: the beat played into the sidechain (and heard). */
+    siren::AuditionPlayer& getBeatAudition() noexcept      { return beatAudition; }
+
+    /** True when running as the standalone app (enables the audition players). */
+    bool isStandalone() const noexcept { return wrapperType == wrapperType_Standalone || forceAudition; }
+    void enableAuditionForTests() noexcept { forceAudition = true; }
+
+    /** Easy/Pro is a view choice, saved with the session but not automatable. */
+    bool isProMode() const;
+    void setProMode (bool pro);
+
+    /** Mix Lock: presets, A/B and Ripple leave Mix alone. A session setting, off by default. */
+    bool isMixLocked() const noexcept { return mixLocked.load(); }
+    void setMixLocked (bool locked);
+
+    /** Latency: Live (3 ms, for tracking through Siren) or Studio (15 ms, best tracking).
+        A session setting; the host is told about the new latency. Message thread. */
+    bool isLiveLatency() const noexcept { return liveLatencyWanted.load(); }
+    void setLiveLatency (bool live);
+
+    /** Clears the learned Chord Map (message thread). */
+    void clearChordMap();
+
+    bool loadUserPreset (const juce::File& file);
+    void loadFactoryPreset (int index);
+
+    // --- A/B compare and morph (message thread) ---
+    int  getActiveSlot() const noexcept { return activeSlot.load(); }
+    void selectSlot (int slot);
+    void copyActiveToOtherSlot();
+    /** Morphs every sound parameter between slot A (0) and slot B (1); switches flip at 0.5. */
+    void morph (float amount);
+
+    // --- Ripple randomizer (message thread) ---
+    /** Randomizes every unlocked group within musical ranges. `seed` 0 = time-based. */
+    void ripple (juce::int64 seed = 0);
+    bool isGroupLocked (int group) const noexcept { return (lockMask.load() >> group) & 1; }
+    void setGroupLocked (int group, bool locked) noexcept;
+
+    /** Number of parameter -> engine bindings (tests check it matches every parameter). */
+    int getNumBindings() const noexcept { return (int) bindings.size(); }
+
+private:
+    void timerCallback() override;       // MIDI learn values
+    void updateEngineParams() noexcept;
+    void updateSound() noexcept;         // per block: parameters, or a fade-to-dry sound change
+    siren::TransportInfo readTransport() const;
+    void handleMidi (const juce::MidiBuffer& midi) noexcept;
+
+    std::vector<float> captureValues() const;
+    void applyValues (const std::vector<float>& values);
+    bool isSoundParameter (int index) const;
+    void writeSessionState (juce::ValueTree& root) const;
+    void readSessionState (const juce::ValueTree& root);
+    /** Brings Mix back to `mixValue` after a load when Mix Lock is on. */
+    void restoreLockedMix (float mixValue);
+
+    juce::AudioProcessorValueTreeState apvts;
+    lowkei::StateGuard stateGuard { apvts };   // host save/load off the message thread
+    lowkei::SoundChangeGate soundGate;         // before presets: they hold a pointer to it
+    siren::PresetManager presets;
+    siren::MidiLearn midiLearn;   // after apvts: sized from the parameter list
+    siren::SirenEngine engine;
+    siren::AuditionPlayer audition, beatAudition;
+    juce::AudioBuffer<float> scratch;   // mono right channel, standalone beat
+
+    /** One parameter -> engine field mapping. Built once; read lock-free per block. */
+    struct Binding
+    {
+        std::atomic<float>* value = nullptr;
+        void (*apply) (siren::EngineParams&, float, int) = nullptr;
+        int index = 0;
+    };
+    std::vector<Binding> bindings;
+    uint32_t seenSoundChange = 0;   // audio thread: soundGate counter at the last swap
+    bool holdingSound = false;      // audio thread: fading to dry, waiting to take a new sound
+    siren::EngineParams engineParams;
+    juce::AudioProcessorParameter* bypassParam = nullptr;
+    bool forceAudition = false;
+    std::atomic<bool> mixLocked { false }, liveLatencyWanted { false };
+    bool liveLatencyActive = false;  // audio thread
+    double currentSampleRate = 48000.0;
+
+    // Held MIDI notes (audio thread).
+    std::array<bool, 128> noteOn {};
+
+    // A/B (and Ripple locks): a host may save or load on a background thread while the
+    // editor uses them, so the slot vectors sit behind sessionLock and the rest is atomic.
+    mutable juce::CriticalSection sessionLock;
+    std::array<std::vector<float>, 2> slots;
+    std::array<bool, 2> slotUsed { true, false };
+    std::atomic<int> activeSlot { 0 };
+    std::atomic<int> lockMask { 0 };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SirenProcessor)
+};

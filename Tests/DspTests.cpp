@@ -1,0 +1,867 @@
+// Siren DSP tests (no JUCE). Run: SirenTests -> non-zero exit on failure.
+//
+// Covers: theory tables, HarmonyBrain (Key, Beat/chord, passing notes, MIDI, Fixed,
+// octaves, no unisons), the ChordListener on synthetic beats (clean, with drums and
+// noise, off A440, with a melody on top, silence), the key estimate, the Chord Map
+// (votes, lookup, persistence), the voice engine (harmony pitch, Tightness, formant
+// preservation, MIDI Notes, the Siren voice, doubles), the whole engine (latency and dry
+// alignment, bypass, Beat mode end to end, the Chord Map removing the detection lag,
+// the fade-to-dry sound change, block-size independence, non-finite input, a stability
+// fuzz with the Heat Shield off, Glue and Width) and every sample rate.
+
+#include "DSP/SirenEngine.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <random>
+#include <vector>
+
+using namespace siren;
+
+namespace
+{
+int failures = 0, checks = 0;
+
+inline void reportFailure (const char* file, int line)
+{
+    if (std::getenv ("GITHUB_ACTIONS") != nullptr) std::printf ("::error file=%s,line=%d::", file, line);
+    else                                           std::printf ("  FAIL (%s:%d): ", file, line);
+}
+
+#define CHECK(cond, ...)                                                                        \
+    do {                                                                                        \
+        ++checks;                                                                               \
+        if (! (cond)) { ++failures; reportFailure (__FILE__, __LINE__); std::printf (__VA_ARGS__); \
+                        std::printf ("\n"); }                                                   \
+    } while (0)
+
+void section (const char* name) { std::printf ("%s\n", name); }
+
+constexpr double kSr = 48000.0;
+double midiHz (double m) { return 440.0 * std::pow (2.0, (m - 69.0) / 12.0); }
+
+// ------------------------------------------------------------------------------------ signals
+/** A sung vowel: a glottal pulse train (slight vibrato) through three formant resonators.
+    `notes` gives the MIDI note over time (seconds -> note). */
+struct Singer
+{
+    double fs = kSr, phase = 0.0, t = 0.0, cents = 0.0, vibrato = 0.0;
+    std::function<double (double)> note;
+    std::array<Svf, 3> formants;
+    explicit Singer (std::function<double (double)> n, double sampleRate = kSr, double detuneCents = 0.0, double vib = 0.0)
+        : fs (sampleRate), cents (detuneCents), vibrato (vib), note (std::move (n))
+    {
+        const float fc[3] = { 700.0f, 1200.0f, 2600.0f };
+        for (int k = 0; k < 3; ++k) { formants[(size_t) k].prepare (fs); formants[(size_t) k].set (fc[k], 6.0f); }
+    }
+    float next()
+    {
+        const double m = note (t);
+        t += 1.0 / fs;
+        if (m < 0.0) { phase = 0.0; return 0.0f; }   // a rest
+        const double f = midiHz (m + cents * 0.01 + vibrato * std::sin (kTwoPiD * 5.5 * t));
+        phase += f / fs;
+        float pulse = 0.0f;
+        if (phase >= 1.0) { phase -= 1.0; pulse = 1.0f; }
+        float y = 0.0f;
+        const float g[3] = { 1.0f, 0.6f, 0.3f };
+        for (int k = 0; k < 3; ++k) y += g[k] * formants[(size_t) k].process (pulse).band;
+        return 0.5f * y;
+    }
+};
+
+/** A beat: chords as sawtooth-ish notes, a bass note, optional kick, hats and noise. */
+struct Beat
+{
+    struct Chord { double start; int root; std::vector<int> tones; };
+    std::vector<Chord> chords;
+    double fs = kSr, t = 0.0, detune = 0.0;
+    bool drums = false;
+    std::mt19937 rng { 7 };
+    std::normal_distribution<float> nd { 0.0f, 1.0f };
+
+    float next()
+    {
+        const Chord* c = nullptr;
+        for (const auto& ch : chords) if (t >= ch.start) c = &ch;
+        float y = 0.0f;
+        if (c != nullptr)
+        {
+            for (int iv : c->tones)
+            {
+                int n = 60 + c->root + iv;
+                if (n > 67) n -= 12;
+                const double f = midiHz (n + detune * 0.01);
+                for (int h = 1; h <= 6; ++h) y += (float) (0.05 / h * std::sin (kTwoPiD * f * h * t));
+            }
+            const double fb = midiHz (36 + c->root + detune * 0.01);
+            y += (float) (0.15 * std::sin (kTwoPiD * fb * t) + 0.05 * std::sin (2.0 * kTwoPiD * fb * t));
+        }
+        if (drums)
+        {
+            const double ph = std::fmod (t, 0.5);
+            if (ph < 0.08) y += (float) (0.6 * std::exp (-ph * 40.0) * std::sin (kTwoPiD * 55.0 * ph * (1.0 - ph * 5.0)));
+            const double ph2 = std::fmod (t + 0.25, 0.5);
+            if (ph2 < 0.05) y += 0.3f * nd (rng) * (float) std::exp (-ph2 * 60.0);
+            y += 0.02f * nd (rng);
+        }
+        t += 1.0 / fs;
+        return y;
+    }
+};
+
+/** Fundamental of a mono segment: normalised autocorrelation, first strong peak, parabolic refine. */
+double pitchHz (const std::vector<float>& x, size_t from, size_t len, double fs = kSr)
+{
+    const int minLag = (int) (fs / 1200.0), maxLag = (int) (fs / 60.0);
+    std::vector<double> r ((size_t) maxLag + 2, 0.0);
+    for (int lag = minLag - 1; lag <= maxLag + 1; ++lag)
+    {
+        double s = 0.0, e1 = 0.0, e2 = 0.0;
+        for (size_t i = from; i + (size_t) lag < from + len; ++i)
+        {
+            s += (double) x[i] * x[i + (size_t) lag];
+            e1 += (double) x[i] * x[i];
+            e2 += (double) x[i + (size_t) lag] * x[i + (size_t) lag];
+        }
+        r[(size_t) lag] = s / std::sqrt (e1 * e2 + 1.0e-20);
+    }
+    double best = -1.0;
+    for (int lag = minLag; lag <= maxLag; ++lag) best = std::max (best, r[(size_t) lag]);
+    for (int lag = minLag; lag <= maxLag; ++lag)
+        if (r[(size_t) lag] > 0.9 * best && r[(size_t) lag] >= r[(size_t) lag - 1] && r[(size_t) lag] >= r[(size_t) lag + 1])
+        {
+            const double a = r[(size_t) lag - 1], b = r[(size_t) lag], c = r[(size_t) lag + 1];
+            const double den = a - 2.0 * b + c;
+            const double d = std::abs (den) > 1.0e-12 ? 0.5 * (a - c) / den : 0.0;
+            return fs / ((double) lag + d);
+        }
+    return 0.0;
+}
+
+double centsBetween (double hz, double midi) { return hz > 0.0 ? 1200.0 * std::log2 (hz / midiHz (midi)) : 1.0e9; }
+
+double rms (const std::vector<float>& x, size_t from, size_t len)
+{
+    double e = 0.0;
+    for (size_t i = from; i < from + len && i < x.size(); ++i) e += (double) x[i] * x[i];
+    return std::sqrt (e / (double) std::max<size_t> (1, len));
+}
+
+/** Spectral centroid (Hz) of a segment by direct DFT on a coarse grid (formant location). */
+double centroid (const std::vector<float>& x, size_t from, size_t len, double fs = kSr)
+{
+    double num = 0.0, den = 0.0;
+    for (double f = 100.0; f < 5000.0; f += 25.0)
+    {
+        double re = 0.0, im = 0.0;
+        for (size_t i = 0; i < len; ++i)
+        {
+            const double w = 0.5 - 0.5 * std::cos (kTwoPiD * (double) i / (double) len);
+            re += w * x[from + i] * std::cos (kTwoPiD * f * (double) i / fs);
+            im += w * x[from + i] * std::sin (kTwoPiD * f * (double) i / fs);
+        }
+        const double m = std::sqrt (re * re + im * im);
+        num += f * m;
+        den += m;
+    }
+    return den > 0.0 ? num / den : 0.0;
+}
+
+struct Out { std::vector<float> l, r; };
+
+/** Runs the engine: vocal from `vocal`, beat (sidechain) from `beat` (may be null). */
+Out runEngine (SirenEngine& e, int n, const std::function<float()>& vocal, const std::function<float()>& beat = nullptr,
+               int block = 256, TransportInfo t = {}, const std::function<void (SirenEngine&, int)>& each = nullptr,
+               double fs = kSr)
+{
+    Out o { std::vector<float> ((size_t) n), std::vector<float> ((size_t) n) };
+    std::vector<float> side ((size_t) n);
+    for (int i = 0; i < n; ++i)
+    {
+        o.l[(size_t) i] = o.r[(size_t) i] = vocal ? vocal() : 0.0f;
+        side[(size_t) i] = beat ? beat() : 0.0f;
+    }
+    for (int i = 0; i < n; i += block)
+    {
+        const int m = std::min (block, n - i);
+        if (each) each (e, i);
+        e.process (o.l.data() + i, o.r.data() + i, m, t, beat ? side.data() + i : nullptr, beat ? side.data() + i : nullptr);
+        if (t.isPlaying) t.ppqAtBlockStart += m * t.bpm / 60.0 / fs;
+    }
+    return o;
+}
+
+std::unique_ptr<SirenEngine> engineFor (EngineParams p, double sr = kSr)
+{
+    auto e = std::make_unique<SirenEngine>();
+    e->setParams (p);
+    e->prepare (sr);
+    return e;
+}
+
+/** One harmony voice only, nothing else, stack only (Mix 100%), dry stack bus. */
+EngineParams oneVoice (int interval)
+{
+    EngineParams p;
+    p.mix = 1.0f;
+    p.heatShield = false;
+    p.arrangement = 0;
+    p.voices = 1;
+    p.voice[0].interval = interval;
+    p.voice[0].level = 1.0f;
+    p.voice[0].pan = 0.0f;
+    p.humanize = 0.0f;
+    p.tightness = 1.0f;
+    p.stackGlue = 0.0f;
+    p.stackAirDb = 0.0f;
+    p.stackLowCutHz = 20.0f;
+    p.stackLevel = 1.0f;
+    return p;
+}
+
+std::vector<float> mono (const Out& o)
+{
+    std::vector<float> m (o.l.size());
+    for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (o.l[i] + o.r[i]);
+    return m;
+}
+
+// ------------------------------------------------------------------------------------ tests
+void testTheory()
+{
+    section ("Theory tables");
+    CHECK (scaleMask (0, 0) == 0b101010110101, "C major mask");
+    CHECK (hasPc (scaleMask (9, 1), 0) && hasPc (scaleMask (9, 1), 7) && ! hasPc (scaleMask (9, 1), 1), "A minor contains C and G, not C#");
+    for (int root = 0; root < 12; ++root)
+        for (int t = 0; t < kNumChordTypes; ++t)
+        {
+            const int id = chordId (root, t);
+            CHECK (chordRoot (id) == root && chordType (id) == t, "chord id round trip %d/%d", root, t);
+        }
+    CHECK (chordName (chordId (9, 4)) == "Am7", "Am7 name: %s", chordName (chordId (9, 4)).c_str());
+    CHECK (chordMask (chordId (7, 2)) == (Mask) ((1 << 7) | (1 << 11) | (1 << 2) | (1 << 5)), "G7 = G B D F");
+    CHECK (keyName (12 + 9) == "A minor", "key name");
+    for (int a = 1; a < kNumArrangements; ++a)
+        for (int iv : kArrangements[(size_t) a].intervals)
+            CHECK (iv >= 0 && iv < kNumIntervals, "arrangement %d has a valid interval", a);
+}
+
+void testHarmonyBrain()
+{
+    section ("HarmonyBrain: note choice");
+    std::array<VoiceRequest, 4> req {};
+    std::array<int, 4> out {};
+    auto one = [&] (int interval) { req = {}; req[0] = { true, interval, 0 }; };
+
+    // Key mode, C major: diatonic thirds.
+    HarmonyContext key;
+    key.follow = Follow::Key;
+    key.keyPcs = scaleMask (0, 0);
+    const int lead[] = { 64, 71, 65, 60, 69 }, third[] = { 67, 74, 69, 64, 72 };
+    for (int k = 0; k < 5; ++k)
+    {
+        one (Iv3Up);
+        HarmonyBrain::choose (lead[k], key, req, out);
+        CHECK (out[0] == third[k], "C major: third above %d is %d (got %d)", lead[k], third[k], out[0]);
+    }
+    one (Iv3Down);
+    HarmonyBrain::choose (64, key, req, out);
+    CHECK (out[0] == 60, "C major: third below E is C (got %d)", out[0]);
+    one (Iv5Up);
+    HarmonyBrain::choose (71, key, req, out);
+    CHECK (out[0] == 77, "C major: fifth above B is F (diatonic, got %d)", out[0]);
+    one (Iv3Up);
+    HarmonyBrain::choose (61, key, req, out);   // C# is outside C major: snapped to C first
+    CHECK (out[0] == 64, "out-of-scale lead snaps first (got %d)", out[0]);
+    one (IvOctDown);
+    HarmonyBrain::choose (61, key, req, out);
+    CHECK (out[0] == 49, "octaves are exact octaves, even off the scale (got %d)", out[0]);
+
+    // Beat mode, C major chord: chord tones.
+    HarmonyContext beat;
+    beat.follow = Follow::Beat;
+    beat.chord = chordId (0, 0);
+    beat.chordPcs = chordMask (beat.chord);
+    beat.keyPcs = scaleMask (0, 0);
+    one (Iv3Up);
+    HarmonyBrain::choose (64, beat, req, out);
+    CHECK (out[0] == 67, "C chord: third above E is G (got %d)", out[0]);
+    HarmonyBrain::choose (67, beat, req, out);
+    CHECK (out[0] == 72, "C chord: next chord tone above G is C (got %d)", out[0]);
+    HarmonyBrain::choose (62, beat, req, out);   // D: a passing note -> the key
+    CHECK (out[0] == 65, "C chord, passing D: diatonic third F (got %d)", out[0]);
+
+    // The same lead over Am: the harmony moves with the chord.
+    beat.chord = chordId (9, 1);
+    beat.chordPcs = chordMask (beat.chord);
+    HarmonyBrain::choose (64, beat, req, out);
+    CHECK (out[0] == 69, "Am chord: chord tone above E is A (got %d)", out[0]);
+    one (Iv3Down);
+    HarmonyBrain::choose (64, beat, req, out);
+    CHECK (out[0] == 60, "Am chord: chord tone below E is C (got %d)", out[0]);
+
+    // No unisons: two voices asking for the same note.
+    req = {};
+    req[0] = { true, Iv3Up, 0 };
+    req[1] = { true, Iv3Up, 0 };
+    beat.chord = chordId (0, 0);
+    beat.chordPcs = chordMask (beat.chord);
+    HarmonyBrain::choose (64, beat, req, out);
+    CHECK (out[0] == 67 && out[1] == 72, "duplicates move one chord tone further (%d, %d)", out[0], out[1]);
+
+    // MIDI Notes: held notes, lowest first; voices beyond are silent.
+    HarmonyContext midi;
+    midi.follow = Follow::MidiNotes;
+    midi.held = { 55, 59, 62 };
+    midi.heldCount = 3;
+    req = {};
+    for (int v = 0; v < 4; ++v) req[(size_t) v] = { true, Iv3Up, 0 };
+    HarmonyBrain::choose (64, midi, req, out);
+    CHECK (out[0] == 55 && out[1] == 59 && out[2] == 62 && out[3] == -1, "MIDI Notes assignment (%d %d %d %d)", out[0], out[1], out[2], out[3]);
+
+    // Fixed: parallel shifts.
+    HarmonyContext fixed;
+    fixed.follow = Follow::Fixed;
+    req = {};
+    req[0] = { true, Iv3Up, 7 };
+    req[1] = { true, Iv3Up, -12 };
+    HarmonyBrain::choose (61, fixed, req, out);
+    CHECK (out[0] == 68 && out[1] == 49, "Fixed shifts (%d, %d)", out[0], out[1]);
+
+    // Inactive voices are silent.
+    req = {};
+    HarmonyBrain::choose (64, key, req, out);
+    CHECK (out[0] == -1 && out[3] == -1, "inactive voices sing nothing");
+}
+
+std::vector<Beat::Chord> progression (double secPer)
+{
+    return { { 0.0, 0, { 0, 4, 7 } }, { secPer, 9, { 0, 3, 7 } }, { 2 * secPer, 5, { 0, 4, 7 } },
+             { 3 * secPer, 7, { 0, 4, 7, 10 } }, { 4 * secPer, 2, { 0, 3, 7, 10 } }, { 5 * secPer, 7, { 0, 5, 7 } } };
+}
+
+void testChordListener()
+{
+    section ("ChordListener: chords from a beat");
+    const char* names[] = { "C", "Am", "F", "G7", "Dm7", "Gsus4" };
+    struct Case { const char* label; double detune; bool drums; float minShare; };
+    for (const auto& c : { Case { "clean", 0.0, false, 0.75f }, Case { "drums + noise", 0.0, true, 0.75f },
+                           Case { "+35 cents", 35.0, false, 0.75f }, Case { "-25 cents + drums", -25.0, true, 0.7f } })
+    {
+        ChordListener L;
+        L.prepare (kSr);
+        L.setEar (1);
+        Beat b;
+        b.chords = progression (2.0);
+        b.detune = c.detune;
+        b.drums = c.drums;
+        std::vector<float> buf (512);
+        for (int k = 0; k < 6; ++k)
+        {
+            int correct = 0, frames = 0;
+            for (int s = 0; s < (int) (2.0 * kSr); s += 512)
+            {
+                for (auto& v : buf) v = b.next();
+                if (L.push (buf.data(), 512))
+                {
+                    ++frames;
+                    if (chordName (L.reading().chord) == names[k]) ++correct;
+                }
+            }
+            CHECK (chordName (L.reading().chord) == names[k], "%s: %s heard as %s", c.label, names[k], chordName (L.reading().chord).c_str());
+            CHECK ((float) correct / (float) frames >= c.minShare, "%s: %s right in %d of %d frames", c.label, names[k], correct, frames);
+        }
+        CHECK (std::abs (L.reading().tuningCents - (float) c.detune) < 6.0f, "%s: tuning %.1f cents", c.label, L.reading().tuningCents);
+        CHECK (keyRoot (L.reading().key) == 0 || keyRoot (L.reading().key) == 9, "%s: key C major / A minor (got %s)", c.label,
+               keyName (L.reading().key).c_str());
+        CHECK (L.lagSamples() > 0 && L.lagSamples() < (int) (0.5 * kSr), "lag is under half a second");
+    }
+
+    // A sung melody on top of the chords (a full mix in the sidechain) still reads the chord.
+    {
+        ChordListener L;
+        L.prepare (kSr);
+        Beat b;
+        b.chords = { { 0.0, 9, { 0, 3, 7 } } };
+        Singer s ([] (double t) { const int mel[] = { 72, 74, 76, 74 }; return (double) mel[(int) (t * 2.0) % 4]; });
+        std::vector<float> buf (512);
+        for (int i = 0; i < (int) (3.0 * kSr); i += 512)
+        {
+            for (auto& v : buf) v = b.next() + 0.4f * s.next();
+            L.push (buf.data(), 512);
+        }
+        CHECK (chordName (L.reading().chord) == "Am", "Am under a melody heard as %s", chordName (L.reading().chord).c_str());
+    }
+
+    // Silence: the chord is held ~2 s, then let go.
+    {
+        ChordListener L;
+        L.prepare (kSr);
+        Beat b;
+        b.chords = { { 0.0, 0, { 0, 4, 7 } } };
+        std::vector<float> buf (512);
+        for (int i = 0; i < (int) (2.0 * kSr); i += 512) { for (auto& v : buf) v = b.next(); L.push (buf.data(), 512); }
+        std::fill (buf.begin(), buf.end(), 0.0f);
+        for (int i = 0; i < (int) (1.0 * kSr); i += 512) L.push (buf.data(), 512);
+        CHECK (L.reading().chord == chordId (0, 0) && ! L.reading().signal, "a short break keeps the chord");
+        for (int i = 0; i < (int) (2.0 * kSr); i += 512) L.push (buf.data(), 512);
+        CHECK (L.reading().chord == 0, "a long silence clears it");
+    }
+
+    // Key estimate from a chroma.
+    float score = 0.0f;
+    std::array<float, 12> cMajor {};
+    for (int p : { 0, 2, 4, 5, 7, 9, 11 }) cMajor[(size_t) p] = 1.0f;
+    cMajor[0] = 2.0f; cMajor[7] = 1.6f; cMajor[4] = 1.4f;
+    CHECK (estimateKey (cMajor, score) == 0 && score > 0.6f, "C major chroma -> C major (r = %.2f)", score);
+    std::array<float, 12> empty {};
+    CHECK (estimateKey (empty, score) == -1, "empty chroma -> unknown key");
+}
+
+void testChordMap()
+{
+    section ("Chord Map: votes, lookup, persistence");
+    ChordMap m;
+    const int C = chordId (0, 0), Am = chordId (9, 1);
+    CHECK (m.lookup (4.0) == 0, "empty map");
+    m.learn (4.1, C);
+    CHECK (m.lookup (4.0) == C && m.lookup (4.24) == C && m.lookup (4.25) == 0, "one 16th slot per beat quarter");
+    m.learn (4.1, C);
+    m.learn (4.1, C);
+    m.learn (4.1, Am);   // one wrong reading does not replace a confirmed chord
+    CHECK (m.lookup (4.1) == C, "votes protect a confirmed chord");
+    for (int k = 0; k < 3; ++k) m.learn (4.1, Am);
+    CHECK (m.lookup (4.1) == Am, "enough votes against it replace it");
+    CHECK (m.lookup (-1.0) == 0 && m.lookup (1.0e9) == 0, "out of range positions are empty");
+
+    for (double b = 0.0; b < 16.0; b += 0.25) m.learn (100.0 + b, b < 8.0 ? C : Am);
+    const auto text = m.serialise();
+    ChordMap copy;
+    copy.deserialise (text);
+    bool same = true;
+    for (int s = 0; s < ChordMap::kSlots; s += 7) same = same && copy.chordAtSlot (s) == m.chordAtSlot (s);
+    CHECK (same && copy.filledSlots() == m.filledSlots(), "serialise round trip (%d slots)", copy.filledSlots());
+    copy.deserialise ("garbage;1:2;5:999:1:3;-4:1:1:1;");
+    CHECK (copy.filledSlots() == 0, "malformed runs are skipped");
+    m.clear();
+    CHECK (m.filledSlots() == 0 && m.lookup (104.0) == 0, "clear");
+}
+
+void testVoicePitch()
+{
+    section ("Voices: harmony pitch, Tightness, formants, MIDI Notes, Siren, doubles");
+    // A sung E4 then G4 in C major: third above = G4 then B4.
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Key;
+        p.key = 1;   // C
+        auto e = engineFor (p);
+        Singer s ([] (double t) { return t < 1.0 ? 64.0 : 67.0; });
+        const auto out = mono (runEngine (*e, (int) (2.0 * kSr), [&] { return s.next(); }));
+        const double h1 = pitchHz (out, (size_t) (0.6 * kSr), 4096), h2 = pitchHz (out, (size_t) (1.6 * kSr), 4096);
+        CHECK (std::abs (centsBetween (h1, 67)) < 12.0, "E4 -> G4 harmony (%.1f Hz, %.1f cents)", h1, centsBetween (h1, 67));
+        CHECK (std::abs (centsBetween (h2, 71)) < 12.0, "G4 -> B4 harmony (%.1f Hz, %.1f cents)", h2, centsBetween (h2, 71));
+    }
+    // Tightness 100%: a singer 30 cents flat still gets a harmony right on the note.
+    // Tightness 0: the harmony keeps the singer's own offset.
+    for (float tight : { 1.0f, 0.0f })
+    {
+        auto p = oneVoice (Iv5Up);
+        p.follow = Follow::Key;
+        p.key = 1;
+        p.tightness = tight;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; }, kSr, -30.0);
+        const auto out = mono (runEngine (*e, (int) (1.2 * kSr), [&] { return s.next(); }));
+        const double hz = pitchHz (out, (size_t) (0.7 * kSr), 4096);
+        const double want = tight > 0.5f ? 0.0 : -30.0;
+        CHECK (std::abs (centsBetween (hz, 67) - want) < 10.0, "Tightness %.0f%%: %.1f cents from G4 (want %.0f)", tight * 100.0f,
+               centsBetween (hz, 67), want);
+    }
+    // Formants stay put on a fifth up; Formant +12 st moves them up.
+    {
+        auto p = oneVoice (Iv5Up);
+        p.follow = Follow::Fixed;
+        p.voice[0].shift = 7;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 57.0; });
+        std::vector<float> in;
+        const auto out = mono (runEngine (*e, (int) kSr, [&] { const float v = s.next(); in.push_back (v); return v; }));
+        const double cIn = centroid (in, (size_t) (0.5 * kSr), 4096), cOut = centroid (out, (size_t) (0.5 * kSr), 4096);
+        CHECK (std::abs (cOut / cIn - 1.0) < 0.15, "formants preserved on a fifth up (centroid %.0f -> %.0f Hz)", cIn, cOut);
+
+        // Formant +12 st reads every grain twice as fast (formants up), -12 st half as fast.
+        double c[2] = { 0.0, 0.0 };
+        for (int k = 0; k < 2; ++k)
+        {
+            p.voice[0].formant = k == 0 ? 12.0f : -12.0f;
+            auto e2 = engineFor (p);
+            Singer s2 ([] (double) { return 57.0; });
+            const auto out2 = mono (runEngine (*e2, (int) kSr, [&] { return s2.next(); }));
+            c[k] = centroid (out2, (size_t) (0.5 * kSr), 4096);
+        }
+        CHECK (c[0] > cOut * 1.1 && c[1] < cOut * 0.85, "Formant moves the formants (-12: %.0f, 0: %.0f, +12: %.0f Hz)", c[1], cOut, c[0]);
+    }
+    // MIDI Notes: the held note is sung exactly.
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::MidiNotes;
+        auto e = engineFor (p);
+        const int notes[] = { 52 };
+        e->setHeldNotes (notes, 1);
+        Singer s ([] (double) { return 57.0; }, kSr, 20.0);
+        const auto out = mono (runEngine (*e, (int) kSr, [&] { return s.next(); }));
+        const double hz = pitchHz (out, (size_t) (0.5 * kSr), 4096);
+        CHECK (std::abs (centsBetween (hz, 52)) < 10.0, "MIDI note 52 sung (%.1f Hz)", hz);
+    }
+    // The Siren voice: an octave above the lead (Siren only: harmonies muted, no Veil).
+    {
+        auto p = oneVoice (Iv3Up);
+        p.voice[0].mute = true;
+        p.sirenLevel = 1.0f;
+        p.sirenPitch = 0;
+        p.sirenDrift = 0.0f;
+        p.sirenSpaceS = 1.0f;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 55.0; });
+        const auto out = mono (runEngine (*e, (int) (1.2 * kSr), [&] { return s.next(); }));
+        const double hz = pitchHz (out, (size_t) (0.6 * kSr), 4096);
+        CHECK (std::abs (std::remainder (centsBetween (hz, 67), 1200.0)) < 25.0 && hz > midiHz (61), "Siren octave up (%.1f Hz)", hz);
+        CHECK (rms (out, (size_t) (0.6 * kSr), 4800) > 0.005, "Siren is heard");
+        // The Veil rings after the singer stops.
+        Singer stop ([] (double t) { return t < 0.8 ? 55.0 : -1.0; });
+        auto e2 = engineFor ([&] { auto q = p; q.sirenSpaceS = 8.0f; return q; }());
+        const auto tail = mono (runEngine (*e2, (int) (2.5 * kSr), [&] { return stop.next(); }));
+        CHECK (rms (tail, (size_t) (1.2 * kSr), 9600) > 1.0e-4, "the Veil rings on after the vocal stops");
+    }
+    // Doubles: heard, and they keep some of the consonants (noise passes).
+    {
+        auto p = oneVoice (Iv3Up);
+        p.voice[0].mute = true;
+        p.doubleLevel = 1.0f;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; });
+        const auto out = runEngine (*e, (int) kSr, [&] { return s.next(); });
+        CHECK (rms (out.l, (size_t) (0.5 * kSr), 4800) > 0.01 && rms (out.r, (size_t) (0.5 * kSr), 4800) > 0.01, "doubles on both sides");
+        const double hz = pitchHz (mono (out), (size_t) (0.5 * kSr), 4096);
+        CHECK (std::abs (std::remainder (centsBetween (hz, 60), 1200.0)) < 20.0, "doubles at the lead's pitch (%.1f Hz)", hz);
+    }
+}
+
+void testLatencyAndDry()
+{
+    section ("Latency, dry alignment, bypass");
+    for (bool live : { false, true })
+    {
+        EngineParams p;
+        p.mix = 0.0f;   // dry only
+        p.heatShield = true;
+        p.liveLatency = live;
+        auto e = engineFor (p);
+        std::mt19937 rng (3);
+        std::uniform_real_distribution<float> u (-0.3f, 0.3f);
+        std::vector<float> in;
+        const auto out = runEngine (*e, 24000, [&] { const float v = u (rng); in.push_back (v); return v; }, nullptr, 333);
+        const int lat = e->getLatencySamples();
+        double err = 0.0;
+        for (size_t i = (size_t) lat + 2000; i < out.l.size(); ++i) err = std::max (err, (double) std::abs (out.l[i] - in[i - (size_t) lat]));
+        CHECK (err < 1.0e-5, "%s: Mix 0 = the input delayed by exactly the reported latency (%d, err %.2g)", live ? "Live" : "Studio", lat, err);
+        CHECK (live ? lat < (int) (0.006 * kSr) : lat >= (int) (0.015 * kSr), "%s latency %d samples", live ? "Live" : "Studio", lat);
+    }
+    {
+        auto p = oneVoice (Iv3Up);
+        p.bypass = true;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; });
+        std::vector<float> in;
+        const auto out = runEngine (*e, 24000, [&] { const float v = s.next(); in.push_back (v); return v; });
+        const int lat = e->getLatencySamples();
+        double err = 0.0;
+        for (size_t i = 12000; i < out.l.size(); ++i) err = std::max (err, (double) std::abs (out.l[i] - in[i - (size_t) lat]));
+        CHECK (err < 1.0e-5, "Bypass = latency-aligned dry (err %.2g)", err);
+    }
+}
+
+void testBeatMode()
+{
+    section ("Beat mode end to end (sidechain chords drive the harmony)");
+    auto p = oneVoice (Iv3Up);
+    p.follow = Follow::Beat;
+    p.mapMode = MapMode::LiveOnly;
+    auto e = engineFor (p);
+    Beat b;
+    b.chords = { { 0.0, 0, { 0, 4, 7 } }, { 2.0, 9, { 0, 3, 7 } } };
+    b.drums = true;
+    Singer s ([] (double) { return 64.0; });   // the singer holds E4 over C, then over Am
+    const auto out = mono (runEngine (*e, (int) (4.0 * kSr), [&] { return s.next(); }, [&] { return b.next(); }));
+    const double h1 = pitchHz (out, (size_t) (1.4 * kSr), 4096), h2 = pitchHz (out, (size_t) (3.4 * kSr), 4096);
+    CHECK (std::abs (centsBetween (h1, 67)) < 15.0, "E over C: harmony G4 (%.1f Hz)", h1);
+    CHECK (std::abs (centsBetween (h2, 69)) < 15.0, "E over Am: harmony A4 (%.1f Hz)", h2);
+    CHECK (e->getChordSource() == ChordSource::Beat && e->getChordInUse() == chordId (9, 1), "the chord in use came from the beat");
+
+    // No beat: Beat mode falls back to the key heard in the vocal (here: nothing yet, it still sings).
+    auto e2 = engineFor (p);
+    Singer s2 ([] (double t) { const int mel[] = { 60, 62, 64, 65, 67, 69, 71, 72 }; return (double) mel[(int) (t * 4.0) % 8]; });
+    const auto out2 = mono (runEngine (*e2, (int) (4.0 * kSr), [&] { return s2.next(); }));
+    CHECK (rms (out2, (size_t) (3.0 * kSr), 9600) > 0.005, "with no beat the harmony still sings");
+    CHECK (e2->getKeyInUse() == 0 || e2->getKeyInUse() == 21, "the key comes from the vocal (%s)", keyName (e2->getKeyInUse()).c_str());
+}
+
+void testChordMapRemovesLag()
+{
+    section ("Chord Map: the second pass changes on the chord");
+    // 120 bpm, 2 bars of C then 2 bars of Am, looped. The singer holds E4.
+    auto p = oneVoice (Iv3Up);
+    p.follow = Follow::Beat;
+    p.glideMs = 0.0f;
+    auto e = engineFor (p);
+    const double bpm = 120.0, loopBeats = 16.0, loopSec = loopBeats * 60.0 / bpm;
+    TransportInfo t;
+    t.bpm = bpm;
+    t.isPlaying = true;
+    t.hasPpq = true;
+    const int n = (int) (loopSec * kSr);
+    // The change to Am is at beat 8 (4.0 s).
+    auto pass = [&] (std::vector<float>& vox)
+    {
+        Beat b;
+        b.chords = { { 0.0, 0, { 0, 4, 7 } }, { 4.0, 9, { 0, 3, 7 } } };
+        Singer s ([] (double) { return 64.0; });
+        t.ppqAtBlockStart = 0.0;
+        e->setParams (p);
+        const auto o = runEngine (*e, n, [&] { return s.next(); }, [&] { return b.next(); }, 256, t);
+        vox = mono (o);
+    };
+    std::vector<float> first, second;
+    pass (first);
+    CHECK (e->getChordMap().filledSlots() > 40, "the first pass wrote the chords (%d slots)", e->getChordMap().filledSlots());
+    pass (second);
+    // 60 ms after the change (plus the latency): the first pass still sings the old note, the
+    // second (reading the map ahead) already sings the new one.
+    const size_t at = (size_t) ((4.0 + 0.06) * kSr) + (size_t) e->getLatencySamples();
+    const double hFirst = pitchHz (first, at, 2400), hSecond = pitchHz (second, at, 2400);
+    CHECK (std::abs (centsBetween (hFirst, 67)) < 30.0, "live listening is late (still G4: %.1f Hz)", hFirst);
+    CHECK (std::abs (centsBetween (hSecond, 69)) < 30.0, "the map is on time (A4: %.1f Hz)", hSecond);
+
+    // Locked: the map is used but never changed; Live Only ignores it.
+    const int before = e->getChordMap().filledSlots();
+    p.mapMode = MapMode::Locked;
+    std::vector<float> third;
+    pass (third);
+    CHECK (e->getChordMap().filledSlots() == before, "Locked does not learn");
+    e->requestMapClear();
+    std::vector<float> fourth;
+    p.mapMode = MapMode::LiveOnly;
+    pass (fourth);
+    CHECK (e->getChordMap().filledSlots() == 0, "Clear empties the map, Live Only does not refill it");
+}
+
+void testSoundChange()
+{
+    section ("Sound change: fade to dry, swap, fade in (no clicks)");
+    auto p = oneVoice (Iv5Up);
+    p.mix = 0.5f;
+    p.follow = Follow::Key;
+    p.key = 1;
+    p.voices = 2;
+    p.doubleLevel = 0.5f;
+    auto e = engineFor (p);
+    Singer s ([] (double) { return 62.0; });
+    std::vector<float> in;
+    int swapAt = -1, changeAt = 0;
+    bool begun = false;
+    const auto out = runEngine (*e, (int) (2.0 * kSr), [&] { const float v = s.next(); in.push_back (v); return v; }, nullptr, 256, {},
+        [&] (SirenEngine& eng, int i) {
+            if (i >= 48000 && ! begun) { eng.beginSoundChange(); begun = true; changeAt = i; }
+            if (begun && i > changeAt && swapAt < 0 && eng.isFullyDry())
+            {
+                swapAt = i;
+                auto q = p;
+                q.arrangement = 5;   // octaves: a different sound
+                q.voices = 3;
+                q.voice[0].formant = 4.0f;
+                eng.setParams (q);
+                eng.finishSoundChange();
+            }
+        });
+    CHECK (swapAt > changeAt && swapAt < changeAt + (int) (0.05 * kSr), "fully dry within ~30 ms (%d samples)", swapAt - changeAt);
+    // While fully dry, the output is the aligned dry vocal.
+    const int lat = e->getLatencySamples();
+    double err = 0.0;
+    for (int i = swapAt - 200; i < swapAt; ++i) err = std::max (err, (double) std::abs (out.l[(size_t) i] - in[(size_t) (i - lat)]));
+    CHECK (err < 0.02, "the dry vocal plays during the swap (err %.3f)", err);
+    // No click: the largest sample step around the change stays near the signal's own steps.
+    double steady = 0.0, around = 0.0;
+    for (int i = 20000; i < 44000; ++i) steady = std::max (steady, (double) std::abs (out.l[(size_t) i] - out.l[(size_t) i - 1]));
+    for (int i = 47000; i < swapAt + 6000; ++i) around = std::max (around, (double) std::abs (out.l[(size_t) i] - out.l[(size_t) i - 1]));
+    CHECK (around < steady * 1.6 + 0.01, "no click (max step %.3f vs %.3f steady)", around, steady);
+}
+
+void testBlockSizeIndependence()
+{
+    section ("Repeatability: the output does not depend on the block size");
+    EngineParams p;
+    p.follow = Follow::Beat;
+    p.voices = 3;
+    p.arrangement = 3;
+    p.choir = 0.6f;
+    p.doubleLevel = 0.4f;
+    p.sirenLevel = 0.3f;
+    p.sirenHaunt = 0.3f;
+    p.humanize = 0.7f;
+    std::vector<std::vector<float>> outs;
+    for (int block : { 256, 333, 32, 1000 })
+    {
+        auto e = engineFor (p);
+        Beat b;
+        b.chords = progression (1.0);
+        b.drums = true;
+        Singer s ([] (double t) { const int mel[] = { 64, 67, 69, 67, 64, 62 }; return (double) mel[(int) (t * 3.0) % 6]; }, kSr, 0.0, 0.3);
+        TransportInfo t;
+        t.isPlaying = true;
+        t.hasPpq = true;
+        outs.push_back (runEngine (*e, (int) (3.0 * kSr), [&] { return s.next(); }, [&] { return b.next(); }, block, t).l);
+    }
+    for (size_t k = 1; k < outs.size(); ++k)
+    {
+        size_t diff = 0;
+        for (size_t i = 0; i < outs[0].size(); ++i) if (outs[k][i] != outs[0][i]) ++diff;
+        CHECK (diff == 0, "block size %zu: %zu samples differ", k, diff);
+    }
+}
+
+void testRobustness()
+{
+    section ("Robustness: non-finite input, stability fuzz, Glue, Width");
+    {
+        EngineParams p;
+        p.voices = 4;
+        p.sirenLevel = 0.5f;
+        auto e = engineFor (p);
+        int i = 0;
+        const auto out = runEngine (*e, (int) kSr, [&] {
+            ++i;
+            if (i % 997 == 0) return std::numeric_limits<float>::quiet_NaN();
+            if (i % 1499 == 0) return std::numeric_limits<float>::infinity();
+            return 0.2f * std::sin (0.03f * (float) i);
+        });
+        bool finite = true;
+        for (float v : out.l) finite = finite && std::isfinite (v);
+        CHECK (finite, "NaN and inf in: finite out");
+        Singer s ([] (double) { return 60.0; });
+        const auto after = runEngine (*e, (int) kSr, [&] { return s.next(); });
+        bool ok = true;
+        for (float v : after.l) ok = ok && std::isfinite (v) && std::abs (v) < 4.0f;
+        CHECK (ok, "recovers afterwards");
+    }
+    {
+        std::mt19937 rng (11);
+        std::uniform_real_distribution<float> u (0.0f, 1.0f);
+        float worst = 0.0f;
+        bool finite = true;
+        for (int k = 0; k < 10; ++k)
+        {
+            EngineParams p;
+            p.heatShield = false;
+            p.follow = (Follow) (k % kNumFollow);
+            p.voices = 1 + k % 4;
+            p.arrangement = k % kNumArrangements;
+            p.mix = u (rng);
+            p.choir = u (rng);
+            p.humanize = u (rng);
+            p.tightness = u (rng);
+            p.characterSemis = -6.0f + 12.0f * u (rng);
+            for (auto& v : p.voice) { v.formant = -12.0f + 24.0f * u (rng); v.level = u (rng); v.pan = 2.0f * u (rng) - 1.0f; v.shift = (int) (48.0f * u (rng)) - 24; }
+            p.doubleLevel = u (rng);
+            p.sirenLevel = u (rng);
+            p.sirenHaunt = u (rng);
+            p.sirenSpaceS = 1.0f + 19.0f * u (rng);
+            p.sirenPitch = k % kNumSirenPitches;
+            p.stackLevel = 1.5f * u (rng);
+            p.stackWidth = 2.0f * u (rng);
+            p.stackGlue = u (rng);
+            p.stackAirDb = -6.0f + 15.0f * u (rng);
+            auto e = engineFor (p);
+            const int notes[] = { 55, 60, 64, 67 };
+            e->setHeldNotes (notes, 4);
+            std::mt19937 nr (100u + (unsigned) k);
+            std::normal_distribution<float> nd (0.0f, 0.5f);
+            Singer s ([] (double t) { return 50.0 + 20.0 * std::fmod (t * 0.7, 1.0); });
+            Beat b;
+            b.chords = progression (0.7);
+            b.drums = true;
+            const auto out = runEngine (*e, (int) (2.0 * kSr), [&] { return 0.8f * s.next() + 0.1f * nd (nr); }, [&] { return b.next(); }, 480);
+            for (float v : out.l) { finite = finite && std::isfinite (v); worst = std::max (worst, std::abs (v)); }
+        }
+        CHECK (finite, "fuzz: always finite");
+        CHECK (worst < 4.0f, "fuzz: bounded with the Heat Shield off (peak %.2f)", worst);
+    }
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Key;
+        p.key = 1;
+        Singer s1 ([] (double) { return 60.0; }), s2 ([] (double) { return 60.0; });
+        auto e1 = engineFor (p);
+        const auto a = mono (runEngine (*e1, (int) kSr, [&] { return 3.0f * s1.next(); }));
+        p.stackGlue = 1.0f;
+        auto e2 = engineFor (p);
+        const auto b = mono (runEngine (*e2, (int) kSr, [&] { return 3.0f * s2.next(); }));
+        CHECK (rms (b, 24000, 12000) < rms (a, 24000, 12000), "Glue compresses a loud stack (%.3f vs %.3f)", rms (b, 24000, 12000), rms (a, 24000, 12000));
+    }
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Key;
+        p.key = 1;
+        p.voices = 2;
+        p.voice[0].pan = -1.0f;
+        p.voice[1].pan = 1.0f;
+        p.stackWidth = 0.0f;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; });
+        const auto out = runEngine (*e, (int) kSr, [&] { return s.next(); });
+        double diff = 0.0;
+        for (size_t i = 24000; i < 36000; ++i) diff = std::max (diff, (double) std::abs (out.l[i] - out.r[i]));
+        CHECK (diff < 1.0e-5 && rms (out.l, 24000, 12000) > 0.005, "Width 0: the stack is mono (diff %.2g)", diff);
+    }
+}
+
+void testSampleRates()
+{
+    section ("Sample rates");
+    for (double sr : { 44100.0, 88200.0, 96000.0, 192000.0 })
+    {
+        auto p = oneVoice (Iv5Up);
+        p.follow = Follow::Key;
+        p.key = 1;
+        auto e = engineFor (p, sr);
+        Singer s ([] (double) { return 60.0; }, sr);
+        const auto out = mono (runEngine (*e, (int) (1.0 * sr), [&] { return s.next(); }, nullptr, 512, {}, nullptr, sr));
+        const double hz = pitchHz (out, (size_t) (0.6 * sr), (size_t) (0.08 * sr), sr);
+        CHECK (std::abs (centsBetween (hz, 67)) < 12.0, "%.0f Hz: fifth above C4 = G4 (%.1f Hz)", sr, hz);
+        CHECK (e->getNonFiniteCount() == 0, "%.0f Hz: finite", sr);
+    }
+}
+} // namespace
+
+int main()
+{
+    testTheory();
+    testHarmonyBrain();
+    testChordListener();
+    testChordMap();
+    testVoicePitch();
+    testLatencyAndDry();
+    testBeatMode();
+    testChordMapRemovesLag();
+    testSoundChange();
+    testBlockSizeIndependence();
+    testRobustness();
+    testSampleRates();
+
+    std::printf ("\n%d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

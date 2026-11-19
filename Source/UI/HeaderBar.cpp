@@ -1,0 +1,328 @@
+#include "HeaderBar.h"
+#include "PluginProcessor.h"
+#include "Params/ParameterIDs.h"
+
+namespace siren::ui
+{
+juce::String HeaderBar::aboutText()
+{
+    return juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString + "  by " + JucePlugin_Manufacturer;
+}
+
+HeaderBar::HeaderBar (SirenProcessor& p, ParamContext& c, const Telemetry& t) : proc (p), ctx (c), tm (t)
+{
+    for (auto* b : { &prevButton, &nextButton, &presetName, &saveButton, &slotA, &slotB, &copyButton,
+                     &rippleButton, &locksButton, &easyButton, &proButton, &settingsButton })
+        addAndMakeVisible (b);
+
+    rippleButton.setTooltip ("Ripple: a new sound from every unlocked section, within musical ranges");
+    locksButton.setTooltip ("Lock sections so Ripple leaves them alone");
+    rippleButton.setColour (juce::TextButton::buttonOnColourId, pal().magenta);
+    rippleButton.onClick = [this] { proc.ripple(); refresh(); };
+    locksButton.onClick = [this] { showLocksMenu(); };
+
+    prevButton.setTooltip ("Previous preset");
+    nextButton.setTooltip ("Next preset");
+    presetName.setTooltip ("Browse presets");
+    saveButton.setTooltip ("Save the current sound as a user preset");
+    prevButton.onClick = [this] { stepPreset (-1); };
+    nextButton.onClick = [this] { stepPreset (1); };
+    presetName.onClick = [this] { showPresetMenu(); };
+    saveButton.onClick = [this] { savePreset(); };
+
+    const auto accent = pal().cyan;
+    for (auto* b : { &slotA, &slotB, &easyButton, &proButton })
+    {
+        b->setClickingTogglesState (false);
+        b->setColour (juce::TextButton::buttonOnColourId, accent);
+    }
+    slotA.setTooltip ("Compare: sound A");
+    slotB.setTooltip ("Compare: sound B");
+    copyButton.setTooltip ("Copy the active sound to the other slot");
+    slotA.onClick = [this] { proc.selectSlot (0); morph.setValue (0.0, juce::dontSendNotification); refresh(); };
+    slotB.onClick = [this] { proc.selectSlot (1); morph.setValue (1.0, juce::dontSendNotification); refresh(); };
+    copyButton.onClick = [this] { proc.copyActiveToOtherSlot(); };
+
+    morph.setSliderStyle (juce::Slider::LinearHorizontal);
+    morph.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    morph.setRange (0.0, 1.0, 0.0);
+    morph.setColour (juce::Slider::trackColourId, pal().cyan);
+    morph.setTooltip ("Morph between sound A and sound B");
+    morph.setTitle ("Morph A to B");
+    morph.onValueChange = [this] { proc.morph ((float) morph.getValue()); };
+    addAndMakeVisible (morph);
+
+    easyButton.setTooltip ("Easy view: the essential controls");
+    proButton.setTooltip ("Pro view: every module");
+    easyButton.onClick = [this] { if (onModeChange) onModeChange (false); };
+    proButton.onClick  = [this] { if (onModeChange) onModeChange (true); };
+    settingsButton.onClick = [this] { showSettingsMenu(); };
+    settingsButton.setTooltip ("Visual intensity, quality, variation, Mix Lock, Heat Shield and MIDI");
+
+    refresh();
+}
+
+void HeaderBar::refresh()
+{
+    const auto name = proc.getPresets().currentPresetName();
+    if (name != lastName) { presetName.setButtonText (name); lastName = name; }
+    slotA.setToggleState (proc.getActiveSlot() == 0, juce::dontSendNotification);
+    slotB.setToggleState (proc.getActiveSlot() == 1, juce::dontSendNotification);
+    easyButton.setToggleState (! proc.isProMode(), juce::dontSendNotification);
+    int locked = 0;
+    for (int g = 0; g < SirenProcessor::kNumGroups; ++g) locked += proc.isGroupLocked (g) ? 1 : 0;
+    locksButton.setButtonText (locked > 0 ? juce::String (locked) : juce::String::fromUTF8 ("\xe2\x96\xbe"));   // count of locks, or a down triangle
+    proButton.setToggleState (proc.isProMode(), juce::dontSendNotification);
+    repaint (meterArea.toNearestInt().expanded (2));
+}
+
+void HeaderBar::resized()
+{
+    auto r = getLocalBounds().reduced (10, 11);
+    logoArea = r.removeFromLeft (256).toFloat();   // room for BREAKWATER and its subtitle
+
+    meterArea = r.removeFromRight (160).toFloat();
+    r.removeFromRight (12);
+    settingsButton.setBounds (r.removeFromRight (84));
+    r.removeFromRight (8);
+    proButton.setBounds (r.removeFromRight (48));
+    easyButton.setBounds (r.removeFromRight (50));
+    r.removeFromRight (12);
+    locksButton.setBounds (r.removeFromRight (22));
+    rippleButton.setBounds (r.removeFromRight (80));
+    r.removeFromRight (12);
+
+    copyButton.setBounds (r.removeFromRight (52));
+    r.removeFromRight (4);
+    morph.setBounds (r.removeFromRight (96));
+    r.removeFromRight (4);
+    slotB.setBounds (r.removeFromRight (28));
+    slotA.setBounds (r.removeFromRight (28));
+    r.removeFromRight (12);
+
+    prevButton.setBounds (r.removeFromLeft (28));
+    saveButton.setBounds (r.removeFromRight (56));
+    r.removeFromRight (6);
+    nextButton.setBounds (r.removeFromRight (28));
+    r.reduce (4, 0);
+    presetName.setBounds (r);
+}
+
+void HeaderBar::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    auto r = getLocalBounds().toFloat();
+    g.setGradientFill (juce::ColourGradient (p.panelHighlight, 0.0f, 0.0f, p.panel, 0.0f, r.getBottom(), false));
+    g.fillRect (r);
+    auto line = r.removeFromBottom (3.0f);
+    // A thin water line: echo foam to the open sea, with the harbour light in the middle.
+    g.setGradientFill (juce::ColourGradient (p.teal, line.getX(), 0.0f, p.cyan, line.getRight(), 0.0f, false));
+    g.fillRect (line);
+    g.setGradientFill (juce::ColourGradient (p.fire, line.getCentreX() - 200.0f, 0.0f, p.fire.withAlpha (0.0f), line.getCentreX() + 200.0f, 0.0f, true));
+    g.fillRect (line);
+
+    // Logo.
+    auto logo = logoArea;
+    Theme::drawLogoMark (g, logo.removeFromLeft (logo.getHeight()).reduced (2.0f), p.dark ? juce::Colour (0xff8fa3aa) : juce::Colour (0xff4b5d64), p.teal);
+    logo.removeFromLeft (10.0f);
+    g.setColour (p.title);
+    g.setFont (Theme::titleFont (22.0f));
+    g.drawText ("BREAKWATER", logo.removeFromTop (logo.getHeight() * 0.66f), juce::Justification::bottomLeft);
+    g.setColour (p.textDim);
+    g.setFont (Theme::labelFont (10.5f));
+    g.drawText ("LOWKEI AUDIO  |  ECHO + WASH", logo, juce::Justification::topLeft);
+
+    // Meters: IN, OUT, Heat Shield and correlation.
+    auto m = meterArea;
+    g.setFont (Theme::labelFont (10.0f));
+    auto drawMeter = [&] (juce::Rectangle<float> row, const juce::String& label, float db)
+    {
+        g.setColour (p.textDim);
+        g.drawText (label, row.removeFromLeft (32.0f), juce::Justification::centredLeft);
+        Theme::get().drawScreen (g, row);
+        const float n = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+        auto bar = row.reduced (2.0f);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3fd8d0), bar.getX(), 0.0f, juce::Colour (0xffff5f56), bar.getRight(), 0.0f, false));
+        g.fillRect (bar.withWidth (bar.getWidth() * n));
+    };
+    drawMeter (m.removeFromTop (9.0f), "IN", tm.inDb);
+    m.removeFromTop (2.0f);
+    drawMeter (m.removeFromTop (9.0f), "OUT", tm.outDb);
+    m.removeFromTop (2.0f);
+
+    // Correlation: -1 (left, red: mono risk) .. +1 (right).
+    auto corrRow = m.removeFromTop (9.0f);
+    g.setColour (p.textDim);
+    g.drawText ("MONO", corrRow.removeFromLeft (32.0f), juce::Justification::centredLeft);
+    Theme::get().drawScreen (g, corrRow);
+    const auto cr = corrRow.reduced (2.0f);
+    const float cx = cr.getX() + cr.getWidth() * (0.5f + 0.5f * juce::jlimit (-1.0f, 1.0f, tm.correlation));
+    g.setColour (tm.correlation < -0.3f ? juce::Colour (0xffff5f56) : juce::Colour (0xff6fe3a1));
+    g.fillRect (juce::Rectangle<float> (3.0f, cr.getHeight()).withCentre ({ cx, cr.getCentreY() }));
+    m.removeFromTop (2.0f);
+
+    const bool limiting = tm.shieldDb < -0.1f;
+    g.setColour (limiting ? p.gold : p.textDim);
+    bool shieldOn = true;
+    if (auto* hs = ctx.param (pid::heatShield)) shieldOn = hs->getValue() >= 0.5f;
+    g.drawText (! shieldOn ? "HEAT SHIELD OFF" : limiting ? "HEAT SHIELD " + juce::String (tm.shieldDb, 1) + " dB" : "HEAT SHIELD OK",
+                m, juce::Justification::centredLeft);
+}
+
+void HeaderBar::stepPreset (int delta)
+{
+    auto& presets = proc.getPresets();
+    const int n = presets.numFactoryPresets();
+    const int current = juce::jmax (0, presets.currentFactoryIndex());
+    proc.setCurrentProgram ((current + delta + n) % n);
+    refresh();
+}
+
+void HeaderBar::showPresetMenu()
+{
+    auto& presets = proc.getPresets();
+    juce::PopupMenu menu;
+    std::map<juce::String, juce::PopupMenu> categories;
+    juce::StringArray order;
+    const auto& all = factoryPresets();
+    for (int i = 0; i < (int) all.size(); ++i)
+    {
+        const auto& fp = all[(size_t) i];
+        const bool ticked = presets.currentFactoryIndex() == i;
+        if (fp.category.isEmpty()) { menu.addItem (1 + i, fp.name, true, ticked); continue; }
+        if (! order.contains (fp.category)) order.add (fp.category);
+        categories[fp.category].addItem (1 + i, fp.name, true, ticked);
+    }
+    for (const auto& c : order) menu.addSubMenu (c, categories[c]);
+
+    const auto user = presets.userPresets();
+    juce::PopupMenu userMenu;
+    for (int i = 0; i < user.size(); ++i) userMenu.addItem (1000 + i, user[i].getFileNameWithoutExtension());
+    menu.addSeparator();
+    menu.addSubMenu ("User presets", userMenu, ! user.isEmpty());
+    menu.addItem (2000, "Save preset...");
+    menu.addItem (2001, "Open preset folder");
+
+    juce::Component::SafePointer<HeaderBar> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetName), [safe, user] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& self = *safe;
+        if (r >= 1 && r < 1000) self.proc.setCurrentProgram (r - 1);
+        else if (r >= 1000 && r < 2000) self.proc.loadUserPreset (user[r - 1000]);
+        else if (r == 2000) self.savePreset();
+        else if (r == 2001)
+        {
+            auto dir = self.proc.getPresets().userPresetDirectory();
+            dir.createDirectory();
+            dir.startAsProcess();
+        }
+        self.refresh();
+    });
+}
+
+void HeaderBar::savePreset()
+{
+    saveDialog = std::make_unique<juce::AlertWindow> ("Save preset", "Name your sound:", juce::MessageBoxIconType::NoIcon, this);
+    saveDialog->addTextEditor ("name", proc.getPresets().currentPresetName());
+    saveDialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    saveDialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<HeaderBar> safe (this);
+    saveDialog->enterModalState (true, juce::ModalCallbackFunction::create ([safe] (int result)
+    {
+        if (safe == nullptr) return;
+        if (result == 1)
+            safe->proc.getPresets().saveUser (safe->saveDialog->getTextEditorContents ("name"));
+        safe->saveDialog.reset();
+        safe->refresh();
+    }), false);
+}
+
+void HeaderBar::showLocksMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Ripple leaves locked sections alone");
+    for (int g = 0; g < SirenProcessor::kNumGroups; ++g)
+        menu.addItem (1 + g, SirenProcessor::groupName (g), true, proc.isGroupLocked (g));
+    menu.addSeparator();
+    menu.addItem (100, "Lock all");
+    menu.addItem (101, "Unlock all");
+    juce::Component::SafePointer<HeaderBar> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&locksButton), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& pr = safe->proc;
+        if (r == 100 || r == 101)
+            for (int g = 0; g < SirenProcessor::kNumGroups; ++g) pr.setGroupLocked (g, r == 100);
+        else
+            pr.setGroupLocked (r - 1, ! pr.isGroupLocked (r - 1));
+        safe->refresh();
+    });
+}
+
+void HeaderBar::showSettingsMenu()
+{
+    auto& theme = Theme::get();
+    juce::PopupMenu menu;
+
+    juce::PopupMenu intensity;
+    const float now = theme.intensity();
+    intensity.addItem (1, "Calm (default)", true, now < 0.4f);
+    intensity.addItem (2, "Lively", true, now >= 0.4f && now < 0.8f);
+    intensity.addItem (3, "Full (more spray and foam)", true, now >= 0.8f);
+    menu.addSubMenu ("Visual intensity", intensity);
+
+    auto* quality = dynamic_cast<juce::AudioParameterChoice*> (ctx.param (pid::quality));
+    juce::PopupMenu qualityMenu;
+    for (int i = 0; i < quality->choices.size(); ++i) qualityMenu.addItem (10 + i, quality->choices[i], true, quality->getIndex() == i);
+    menu.addSubMenu ("Quality (density / CPU)", qualityMenu);
+
+    auto* variation = ctx.param (pid::seed);
+    const int currentVariation = juce::roundToInt (variation->convertFrom0to1 (variation->getValue()));
+    juce::PopupMenu variationMenu;
+    for (int v = 1; v <= 12; ++v) variationMenu.addItem (100 + v, "Variation " + juce::String (v), true, currentVariation == v);
+    menu.addSubMenu ("Variation (another tape and room of the same settings)", variationMenu);
+
+    menu.addSeparator();
+    menu.addItem (27, "Mix Lock (presets keep the Mix)", true, proc.isMixLocked());
+    auto* shield = ctx.param (pid::heatShield);
+    menu.addItem (25, "Heat Shield (output limiter)", true, shield->getValue() >= 0.5f);
+
+    menu.addSeparator();
+    menu.addItem (32, "MIDI pads: notes 36-39 play Freeze, Throw, Dub, Tape Stop", false);
+    menu.addItem (30, "Clear all MIDI assignments");
+    menu.addItem (31, "Cancel MIDI learn", ctx.midi.learningParam() >= 0);
+    menu.addSeparator();
+    menu.addItem (40, aboutText(), false);
+
+    juce::Component::SafePointer<HeaderBar> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& self = *safe;
+        auto setValue = [&self] (const char* id, float plain)
+        {
+            auto* p = self.ctx.param (id);
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (plain));
+            p->endChangeGesture();
+        };
+        if (r == 1) Theme::get().setIntensity (0.25f);
+        else if (r == 2) Theme::get().setIntensity (0.6f);
+        else if (r == 3) Theme::get().setIntensity (1.0f);
+        else if (r >= 10 && r < 20) setValue (pid::quality, (float) (r - 10));
+        else if (r >= 101 && r <= 112) setValue (pid::seed, (float) (r - 100));
+        else if (r == 25)
+        {
+            auto* p = self.ctx.param (pid::heatShield);
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->getValue() >= 0.5f ? 0.0f : 1.0f);
+            p->endChangeGesture();
+        }
+        else if (r == 27) self.proc.setMixLocked (! self.proc.isMixLocked());
+        else if (r == 30) self.ctx.midi.clearAll();
+        else if (r == 31) self.ctx.midi.cancelLearning();
+        if (self.onThemeChange) self.onThemeChange();
+    });
+}
+} // namespace siren::ui
