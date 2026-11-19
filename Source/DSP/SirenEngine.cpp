@@ -73,6 +73,7 @@ void SirenEngine::reset() noexcept
     glueGain = 1.0f;
     glueMin = 1.0f;
     frameReady = false;
+    learnHoldoff = 0;
     transitionWanted = false;
     fade = 1.0f;
     absSample = 0;
@@ -173,7 +174,7 @@ void SirenEngine::control (const TransportClock& clk, int indexInBlock) noexcept
     if (frameReady)
     {
         frameReady = false;
-        if (playing && params.mapMode == MapMode::LearnUse && ! learningSuspended.load (std::memory_order_relaxed)
+        if (playing && learnHoldoff <= 0 && params.mapMode == MapMode::LearnUse && ! learningSuspended.load (std::memory_order_relaxed)
             && r.signal && r.chord > 0 && r.confidence > 0.72f)
             map.learn (ppqNow - (double) listener.lagSamples() * pps, r.chord);
     }
@@ -279,6 +280,10 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
 {
     clock.beginBlock (transport);
     if (clock.startedPlaying()) voice.restartDrifts();   // playback equals bounce
+    // After a start, a locate or a loop wrap the listener's window still holds audio from
+    // before the jump: learn nothing until it has been refilled from the new position.
+    if (clock.startedPlaying() || clock.jumped())
+        learnHoldoff = (std::int64_t) (ChordListener::kFftSize * (sampleRate / 12000.0)) + listener.lagSamples();
     sideConnected = sideL != nullptr;
 
     float blockPeakIn = 0.0f, blockPeakOut = 0.0f, blockPeakSide = 0.0f;
@@ -375,6 +380,7 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
         }
         i += len;
         absSample += len;
+        learnHoldoff -= len;
     }
 
     shield.process (left, right, numSamples, params.heatShield && bypassAmt.getCurrent() < 0.999f);

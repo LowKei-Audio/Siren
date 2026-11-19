@@ -104,7 +104,7 @@ private:
     std::atomic<bool> clearRequested { false }, learningSuspended { false };
     bool frameReady = false, transitionWanted = false;
     float fade = 1.0f, fadeStep = 0.001f;
-    std::int64_t absSample = 0;
+    std::int64_t absSample = 0, learnHoldoff = 0;
 
     int chordInUse = 0, keyInUse = -1, liveChord = 0, mapKey = -1, mapKeyCountdown = 0;
     bool mapKeyDirty = true;
