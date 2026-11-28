@@ -178,6 +178,7 @@ void SirenProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.prepare (sampleRate);
     audition.prepare (sampleRate);
     beatAudition.prepare (sampleRate);
+    host.sampleRate.store (sampleRate);
     setLatencySamples (engine.getLatencySamples());
 }
 
@@ -231,10 +232,15 @@ void SirenProcessor::handleMidi (const juce::MidiBuffer& midi) noexcept
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
-        if (m.isNoteOn()) { noteOn[(size_t) m.getNoteNumber()] = true; changed = true; }
+        if (m.isNoteOn())
+        {
+            noteOn[(size_t) m.getNoteNumber()] = true; changed = true;
+            const int seen = host.midiNotes.fetch_add (1, std::memory_order_relaxed) + 1;
+            engine.getVisualState().midiNotesSeen.store (seen, std::memory_order_relaxed);
+        }
         else if (m.isNoteOff()) { noteOn[(size_t) m.getNoteNumber()] = false; changed = true; }
         else if (m.isAllNotesOff() || m.isAllSoundOff()) { noteOn = {}; changed = true; }
-        else if (m.isController()) midiLearn.handleCc (m.getControllerNumber(), m.getControllerValue());
+        else if (m.isController()) { midiLearn.handleCc (m.getControllerNumber(), m.getControllerValue()); host.midiCcs.fetch_add (1, std::memory_order_relaxed); }
     }
     if (! changed) return;
     std::array<int, 16> held {};
@@ -301,6 +307,25 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 
     const auto transport = readTransport();
+    {
+        // Host readout (observation only): the host's own sidechain, not the standalone's beat file.
+        constexpr auto rl = std::memory_order_relaxed;
+        host.bpm.store (transport.bpm, rl);
+        host.hasBpm.store (transport.bpm > 0.0, rl);
+        host.hasPpq.store (transport.hasPpq, rl);
+        host.ppq.store (transport.ppqAtBlockStart, rl);
+        host.playing.store (transport.isPlaying, rl);
+        host.block.store (n, rl);
+        host.blocks.fetch_add (1, rl);
+        const bool hostSide = scL != nullptr && scL != beatL;
+        host.sideBus.store (hostSide, rl);
+        if (hostSide)
+        {
+            float pk = 0.0f;
+            for (int i = 0; i < n; ++i) pk = std::max (pk, std::max (std::abs (scL[i]), std::abs (scR[i])));
+            if (pk > host.sidePeak.load (rl)) host.sidePeak.store (pk, rl);
+        }
+    }
     engine.process (l, r, n, transport, scL, scR);
 
     if (beatL != nullptr)
@@ -312,6 +337,36 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 void SirenProcessor::timerCallback()
 {
     midiLearn.applyPending();
+}
+
+juce::String SirenProcessor::hostReport()
+{
+    constexpr auto rl = std::memory_order_relaxed;
+    auto& v = engine.getVisualState();
+    const float peak = host.sidePeak.exchange (0.0f, rl);
+    static const char* follows[] { "Beat", "Key", "MIDI Chord", "MIDI Notes", "Fixed" };
+    static const char* sources[] { "none", "the beat on the sidechain", "the Chord Map", "MIDI", "the key" };
+
+    juce::String side = "not connected";
+    if (host.sideBus.load (rl))
+        side = peak > 1.0e-5f ? "connected, " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB peak"
+                              : juce::String ("connected, silent");
+
+    juce::String r;
+    r << "Siren " << JucePlugin_VersionString << " host report\n"
+      << "Host: " << juce::PluginHostType().getHostDescription() << " (" << getWrapperTypeDescription (wrapperType) << ")\n"
+      << "Tempo from host: " << (host.hasBpm.load (rl) ? juce::String (host.bpm.load (rl), 2) + " BPM" : juce::String ("none")) << "\n"
+      << "Play position from host: " << (host.hasPpq.load (rl) ? "yes (" + juce::String (host.ppq.load (rl), 2) + " beats)" : juce::String ("none")) << "\n"
+      << "Host says playing: " << (host.playing.load (rl) ? "yes" : "no") << "\n"
+      << "MIDI received: " << host.midiNotes.load (rl) << " notes, " << host.midiCcs.load (rl) << " CCs\n"
+      << "Sidechain: " << side << "\n"
+      << "Sample rate: " << juce::String (host.sampleRate.load (rl), 0) << " Hz, block " << host.block.load (rl) << " samples\n"
+      << "Reported latency: " << getLatencySamples() << " samples\n"
+      << "Follow: " << follows[juce::jlimit (0, 4, v.follow.load (rl))]
+      << ", harmony from " << sources[juce::jlimit (0, 4, v.chordSource.load (rl))]
+      << (v.key.load (rl) >= 0 ? ", key " + juce::String (siren::keyName (v.key.load (rl))) : juce::String()) << "\n";
+    if (host.blocks.load (rl) == 0) r << "(No audio has been processed yet: press play, then REFRESH.)\n";
+    return r;
 }
 
 juce::AudioProcessorEditor* SirenProcessor::createEditor()

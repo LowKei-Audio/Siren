@@ -20,17 +20,19 @@ Siren turns one vocal into a stack, and the stack follows the chords of the beat
 The Siren Song display shows every voice at the pitch it really sings. Click a light to mute that
 voice.
 
-  Status: 1.0.0 release. The pitch tracker, the chord listener and Chord Map, the TD-PSOLA voice
-  engine, the doubles, the Siren voice and the Veil, the interactive GUI (Easy and Pro layouts,
-  light and dark themes), 31 factory presets, MIDI learn, A/B compare with morph, Ripple, Mix Lock,
-  the standalone vocal and beat players and the Windows installer are complete and tested.
+  Status: 1.0.1 release (Serato Studio guidance and a Host readout; the sound is unchanged). 1.0.0:
+  The pitch tracker, the chord listener and Chord Map, the TD-PSOLA voice engine, the doubles, the
+  Siren voice and the Veil, the interactive GUI (Easy and Pro layouts, light and dark themes), 31
+  factory presets, MIDI learn, A/B compare with morph, Ripple, Mix Lock, the standalone vocal and
+  beat players and the Windows installer are complete and tested.
 
 ----------------------------------------------------------------------------------------------------
 
 Changes
 
   Version   Changes
-  --------- ----------------
+  --------- -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  1.0.1     Serato Studio, tested. Serato Studio cannot send audio to a plug-in's sidechain: its Sidechain button loads Serato's own effect. It also sends effects no MIDI. Beat mode already handles this: with a silent sidechain it follows the key it hears in the vocal, bit for bit the same as Follow Key (Auto). A test now proves it. New on the chord screen: after 4 s of playback with the sidechain connected and silent, the screen says No beat on the sidechain: following the vocal's key (…). For an exact key, set Key instead of asking for a beat that cannot arrive. With the Chord Map in use it says Sidechain quiet: playing the Chord Map. In MIDI Chord and MIDI Notes, after 4 s of playback with no note ever received, it says No MIDI arriving. New in Settings: Using Siren in Serato Studio, and a Host readout (tempo, play position, transport, MIDI, sidechain level, sample rate, block, latency) with COPY REPORT. Corrected: the Serato steps in the user guide (there is no sidechain selector to pick a deck in). FL Studio and every other DAW: the sidechain, Beat mode and the Chord Map are untouched. Every factory preset renders bit for bit as in 1.0.0 with a beat routed into the sidechain, the transport playing and the block size changing from block to block, as FL Studio does.
   1.0.0     First release.
 
 ----------------------------------------------------------------------------------------------------
@@ -38,14 +40,14 @@ Changes
 Product identity
 
   Item                Value
-  ------------------- -------------------------------------------------------------------------------------------------------
+  ------------------- ----------------------------------------------------------------------------------------------------------------------------------------------
   Name in DAWs        Siren (vendor LowKei Audio)
   Installer name      LowKei Siren
   Manufacturer code   Lwki
   Plugin code         Sirn (permanent once released)
   Bundle / CLAP ID    com.lowkei.siren
   Formats             VST3, CLAP, Standalone (Windows 64-bit)
-  Target hosts        Serato Studio (2.1.2+ for the sidechain), FL Studio, Ableton Live, Reaper, Studio One, Cubase, Bitwig
+  Target hosts        FL Studio, Ableton Live, Reaper, Studio One, Cubase, Bitwig (sidechain Beat mode); Serato Studio (Beat mode follows the vocal's key, or Key)
 
 ----------------------------------------------------------------------------------------------------
 
@@ -104,7 +106,11 @@ Standalone/Siren.exe.
 
 -   DSP tests only (fast, no JUCE): cmake -S . -B build -DSIREN_BUILD_PLUGIN=OFF
 -   Editor screenshots: set SIREN_SNAPSHOT_DIR before running SirenPluginTests. It writes Easy and
-    Pro, each in dark and light.
+    Pro, each in dark and light, plus the quiet-sidechain hint.
+-   Release check (bit-for-bit sound): SIREN_DUMP=<folder> makes SirenPluginTests render every
+    factory preset the way FL Studio drives it (beat on the sidechain, transport playing, changing
+    block sizes) and write raw output. Compare two builds' folders: they must match exactly unless a
+    release means to change the sound.
 -   Documentation: python3 tools/build_docs.py rebuilds the .txt and .pdf versions of every .md
     document. It needs pandoc and wkhtmltopdf.
 
@@ -113,9 +119,9 @@ Standalone/Siren.exe.
 Tests and validation
 
   Suite                       What it checks
-  --------------------------- -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-  SirenTests (DSP, no JUCE)   Theory: tables. HarmonyBrain: Key, Beat chord tones, passing notes, MIDI Notes, Fixed, octaves, no unisons. ChordListener: six-chord progressions clean, with drums and noise, at +35 and -25 cents, under a melody, silence hold and release, the key estimate. Chord Map: votes, lookup, persistence. Voices: harmony pitch within cents, Tightness, formant preservation and Formant, MIDI Notes, the Siren voice, the Veil tail, doubles. Engine: latency and dry alignment, bypass, Beat mode end to end, the Chord Map removing the detection lag, the fade-to-dry sound change, bit-exact output at any block size, NaN/inf recovery, a stability fuzz, Glue, Width, every sample rate
-  SirenPluginTests            Parameters and bindings, text round trips, buses, latency (Studio and Live), block sizes, mono, MIDI Notes and MIDI Chord, host bypass, state round trip (Chord Map and Latency included), all presets (applied, contained, audible, setup untouched), Mix Lock, click-free sound changes over every program, Ripple and A/B, morph, MIDI learn, Ripple, the vocal and beat players, editor layouts, themes, resize, clicking a voice light, product identity
+  --------------------------- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  SirenTests (DSP, no JUCE)   Theory: tables. HarmonyBrain: Key, Beat chord tones, passing notes, MIDI Notes, Fixed, octaves, no unisons. ChordListener: six-chord progressions clean, with drums and noise, at +35 and -25 cents, under a melody, silence hold and release, the key estimate. Chord Map: votes, lookup, persistence. Voices: harmony pitch within cents, Tightness, formant preservation and Formant, MIDI Notes, the Siren voice, the Veil tail, doubles. Engine: latency and dry alignment, bypass, Beat mode end to end, Beat mode with a connected but silent sidechain (1.0.1: identical to Key Auto, correct diatonic harmony), the Chord Map removing the detection lag, the fade-to-dry sound change, bit-exact output at any block size, NaN/inf recovery, a stability fuzz, Glue, Width, every sample rate
+  SirenPluginTests            1.0.1: the Host readout (silent and routed sidechain, MIDI) and the timing of the quiet-sidechain and no-MIDI hints. Parameters and bindings, text round trips, buses, latency (Studio and Live), block sizes, mono, MIDI Notes and MIDI Chord, host bypass, state round trip (Chord Map and Latency included), all presets (applied, contained, audible, setup untouched), Mix Lock, click-free sound changes over every program, Ripple and A/B, morph, MIDI learn, Ripple, the vocal and beat players, editor layouts, themes, resize, clicking a voice light, product identity
   pluginval                   Strictness 10, VST3 (Linux and Windows in CI)
   Steinberg VST3 validator    Windows CI
   clap-validator 0.4.1        Windows CI

@@ -118,10 +118,21 @@ void ChordRibbon::paint (juce::Graphics& g)
     g.setColour (kScreenText);
     g.drawText (what, top, juce::Justification::centredLeft);
 
+    // 1.0.1: after 4 s of playback with nothing arriving, say what Siren is doing instead of
+    // asking for something the host may never send (Serato Studio sends effects no sidechain
+    // audio and no MIDI). Purely text: the sound is the same either way.
+    constexpr float kQuietHint = 4.0f;
+    const juce::String keyText = tm.key >= 0 ? " (" + juce::String (keyName (tm.key)).toUpperCase() + ")" : juce::String();
     juce::String info;
-    if (follow == Follow::Beat && ! tm.sideSignal)
+    if (follow == Follow::Beat && ! tm.sideSignal && tm.chordSource == (int) ChordSource::Map)
+        info = "Sidechain quiet: playing the Chord Map";
+    else if (follow == Follow::Beat && ! tm.sideSignal && tm.sideConnected && tm.sideQuietSeconds >= kQuietHint)
+        info = "No beat on the sidechain: following the vocal's key" + keyText + ". For an exact key, set Key";
+    else if (follow == Follow::Beat && ! tm.sideSignal)
         info = tm.sideConnected ? "No sound on the sidechain yet: play the beat"
                                 : "Route your beat into Siren's sidechain (using the key meanwhile)";
+    else if ((follow == Follow::MidiChord || follow == Follow::MidiNotes) && tm.midiNotesSeen == 0 && tm.midiQuietSeconds >= kQuietHint)
+        info = "No MIDI arriving (some hosts send effects none): try Follow Beat or Key";
     else if (follow == Follow::MidiChord && tm.chordSource != (int) ChordSource::Midi)
         info = "Hold a chord on MIDI (using the key meanwhile)";
     else
@@ -132,7 +143,8 @@ void ChordRibbon::paint (juce::Graphics& g)
         if (follow == Follow::Beat && tm.chordSource == (int) ChordSource::Map && tm.liveChord > 0 && tm.liveChord != tm.chord)
             info << "   |   HEARING " << juce::String (chordName (tm.liveChord));
     }
-    g.setColour (chordMode && ! tm.sideSignal && follow == Follow::Beat ? juce::Colour (0xffffc46b) : kScreenDim);
+    const bool noMidiHint = (follow == Follow::MidiChord || follow == Follow::MidiNotes) && tm.midiNotesSeen == 0 && tm.midiQuietSeconds >= kQuietHint;
+    g.setColour ((chordMode && ! tm.sideSignal && follow == Follow::Beat) || noMidiHint ? juce::Colour (0xffffc46b) : kScreenDim);
     g.setFont (Theme::labelFont (11.0f));
     g.drawFittedText (info, bottom.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 }

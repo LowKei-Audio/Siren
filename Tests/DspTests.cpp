@@ -614,6 +614,43 @@ void testBeatMode()
     CHECK (e2->getKeyInUse() == 0 || e2->getKeyInUse() == 21, "the key comes from the vocal (%s)", keyName (e2->getKeyInUse()).c_str());
 }
 
+void testSilentSidechain()
+{
+    section ("Beat mode, sidechain connected but silent (Serato Studio, 1.0.1): follows the vocal's key");
+    // Serato Studio connects the sidechain bus but never sends audio to it. Beat mode must then
+    // sing exactly what Follow = Key (Auto) sings, and the same as no sidechain at all.
+    auto melody = [] (double t) { const int mel[] = { 60, 62, 64, 65, 67, 69, 71, 72 }; return (double) mel[(int) (t * 4.0) % 8]; };
+    auto p = oneVoice (Iv3Up);
+    p.mapMode = MapMode::LiveOnly;
+    const int n = (int) (8.0 * kSr);
+    TransportInfo t; t.isPlaying = true; t.hasPpq = true; t.bpm = 90.0;
+    auto render = [&] (Follow f, bool silentSide, SirenEngine** keep = nullptr)
+    {
+        auto q = p; q.follow = f;
+        static std::unique_ptr<SirenEngine> last;
+        last = engineFor (q);
+        Singer s (melody);
+        std::function<float()> side = nullptr;
+        if (silentSide) side = [] { return 0.0f; };
+        auto o = mono (runEngine (*last, n, [&] { return s.next(); }, side, 256, t));
+        if (keep != nullptr) *keep = last.get();
+        return o;
+    };
+    SirenEngine* e = nullptr;
+    const auto beatSilent = render (Follow::Beat, true, &e);
+    const bool keyIsC = e->getKeyInUse() == 0;
+    const auto src = e->getChordSource();
+    const auto beatNone = render (Follow::Beat, false), key = render (Follow::Key, true);
+    float d1 = 0.0f, d2 = 0.0f;
+    for (int i = 0; i < n; ++i) { d1 = std::max (d1, std::abs (beatSilent[(size_t) i] - beatNone[(size_t) i])); d2 = std::max (d2, std::abs (beatSilent[(size_t) i] - key[(size_t) i])); }
+    CHECK (d1 == 0.0f, "silent sidechain = no sidechain (max diff %g)", (double) d1);
+    CHECK (d2 == 0.0f, "silent sidechain = Follow Key, Auto (max diff %g)", (double) d2);
+    CHECK (keyIsC && src == ChordSource::Key, "the key in use is the vocal's (C major), from the key");
+    const double h1 = pitchHz (beatSilent, (size_t) (4.1 * kSr), 4096), h2 = pitchHz (beatSilent, (size_t) (5.1 * kSr), 4096);
+    CHECK (std::abs (centsBetween (h1, 64)) < 15.0 && std::abs (centsBetween (h2, 71)) < 15.0,
+           "diatonic thirds in C: C sings E (%.1f Hz), G sings B (%.1f Hz)", h1, h2);
+}
+
 void testChordMapRemovesLag()
 {
     section ("Chord Map: the second pass changes on the chord");
@@ -859,6 +896,7 @@ int main()
     testVoicePitch();
     testLatencyAndDry();
     testBeatMode();
+    testSilentSidechain();
     testChordMapRemovesLag();
     testSoundChange();
     testBlockSizeIndependence();

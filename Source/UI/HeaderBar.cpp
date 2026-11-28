@@ -287,6 +287,9 @@ void HeaderBar::showSettingsMenu()
     menu.addItem (30, "Clear all MIDI assignments");
     menu.addItem (31, "Cancel MIDI learn", ctx.midi.learningParam() >= 0);
     menu.addSeparator();
+    menu.addItem (34, "Using Siren in Serato Studio...");
+    menu.addItem (35, "Host readout (what this host sends Siren)...");
+    menu.addSeparator();
     menu.addItem (40, aboutText(), false);
 
     juce::Component::SafePointer<HeaderBar> safe (this);
@@ -317,7 +320,39 @@ void HeaderBar::showSettingsMenu()
         else if (r == 27) self.proc.setMixLocked (! self.proc.isMixLocked());
         else if (r == 30) self.ctx.midi.clearAll();
         else if (r == 31) self.ctx.midi.cancelLearning();
+        else if (r == 34) self.showSeratoGuide();
+        else if (r == 35) self.showHostReadout();
         if (self.onThemeChange) self.onThemeChange();
     });
+}
+void HeaderBar::showSeratoGuide()
+{
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Using Siren in Serato Studio",
+        "Load Siren on the vocal's deck or pads.\n\n"
+        "Serato Studio cannot send audio to a plug-in's sidechain (its Sidechain button loads Serato's own "
+        "effect), so Siren hears no beat there. In Beat mode it then follows the key it hears in the vocal: "
+        "every harmony stays in the song's key. For an exact key from the first note, set Key in the Harmony panel.\n\n"
+        "Serato Studio sends no MIDI to effects, so MIDI Chord and MIDI Notes have nothing to follow there: "
+        "use Beat or Key.\n\n"
+        "In FL Studio and other DAWs, route the beat into Siren's sidechain for the chord-following Beat mode "
+        "and the Chord Map.",
+        "OK", this);
+}
+
+void HeaderBar::showHostReadout()
+{
+    // COPY REPORT copies the report as it stands now; REFRESH reads it again.
+    const auto report = proc.hostReport();
+    auto* w = new juce::AlertWindow ("Host readout", report, juce::MessageBoxIconType::NoIcon, this);
+    w->addButton ("COPY REPORT", 1);
+    w->addButton ("REFRESH", 2);
+    w->addButton ("CLOSE", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<HeaderBar> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, report] (int r)
+    {
+        if (safe == nullptr) return;
+        if (r == 1) juce::SystemClipboard::copyTextToClipboard (report);
+        else if (r == 2) safe->showHostReadout();
+    }), true);
 }
 } // namespace siren::ui

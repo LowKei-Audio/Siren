@@ -8,7 +8,7 @@ Siren runs as VST3 and CLAP in any Windows DAW (Serato Studio, FL Studio, Ableto
 
 ## Installing
 
-1. Run `Siren-1.0.0-Windows-Setup.exe`.
+1. Run `Siren-1.0.1-Windows-Setup.exe`.
 2. Pick **VST3 and CLAP plug-ins and standalone app** (the default) or **Plug-ins only**.
 3. Rescan plug-ins in your DAW. Siren is listed under the vendor **LowKei Audio**.
 
@@ -34,12 +34,22 @@ The installer is not code-signed yet, so Windows SmartScreen may warn you. Click
 
 | DAW | How |
 |---|---|
-| Serato Studio (2.1.2 or later) | On the vocal's FX slot, open Siren's sidechain input selector and choose the deck or pads that play the beat. |
 | FL Studio | Route the beat's mixer track to the vocal's track with **Sidechain to this track**. Then, in Siren's wrapper (cog > **Processing**), set the sidechain input to that track. |
 | Ableton Live | Show Siren's device I/O (the triangle in the title bar). Set **Sidechain** to the beat's track. |
 | Reaper | On the vocal track, open the plug-in pin connector and send a second track (the beat) to inputs 3/4. |
 
 With **no beat on the sidechain**, Beat mode still works: Siren uses the key it hears in the vocal. The ribbon tells you this.
+
+### Serato Studio
+
+Serato Studio cannot send audio to a plug-in's sidechain: its **Sidechain** button loads Serato's own sidechain effect. It also sends effects no MIDI. So in Serato Studio:
+
+- Load Siren on the **vocal's** deck or pads and leave Follow on **Beat**. Siren follows the key it hears in the vocal, and every harmony stays in the song's key. After a few seconds of playback the chord screen says *No beat on the sidechain: following the vocal's key*.
+- For an exact key from the first note, set **Key** (and **Scale**) in the Harmony panel, or switch Follow to **Key**.
+- **MIDI Chord** and **MIDI Notes** have nothing to follow there: use **Beat** or **Key**.
+- Settings > **Host readout** shows what Serato sends Siren. **COPY REPORT** copies it for a support message.
+
+Chord-following Beat mode and the Chord Map need a beat on the sidechain: use FL Studio, Ableton Live, Reaper or another DAW with sidechain routing for those.
 
 ---
 
@@ -172,6 +182,8 @@ Drop a **vocal** file on the left half of the window and a **beat** on the right
 | Problem | Fix |
 |---|---|
 | The ribbon says "Route your beat into Siren's sidechain" | The host is not feeding the sidechain. See *Routing the beat into the sidechain* above. |
+| The screen says "No beat on the sidechain: following the vocal's key" | The sidechain is connected but silent. In FL Studio and other DAWs, check the routing above. In Serato Studio this is normal (see *Serato Studio*); set Key for an exact key. |
+| The screen says "No MIDI arriving" | The host sends Siren no MIDI. In FL Studio, add a **MIDI Out** channel and set its Port, then in Siren's wrapper (cog > **Settings**) set the MIDI Input port to the same number. Notes in MIDI Out's Piano roll then reach Siren. In Serato Studio use Beat or Key. |
 | Harmonies change a moment late | That is the first pass. The Chord Map makes the next pass exact (Chord Map: Learn + Use). |
 | Wrong chord on a busy beat | Set Ear to **Steady**. If one section stays wrong, clear the map and play it again, or use Key mode for that part. |
 | Harmonies flutter on a breathy take | Raise Sensitivity, or pick the right Range |

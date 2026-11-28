@@ -16,6 +16,7 @@
 #include "PluginEditor.h"
 #include "Params/ParameterIDs.h"
 #include "Params/ParameterLayout.h"
+#include "UI/Telemetry.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -796,9 +797,178 @@ void testEditor()
 }
 } // namespace
 
+// --- Preset render dump (SIREN_DUMP=<folder>) ----------------------------------------------------
+/** Renders every factory preset as FL Studio would drive it: the beat routed into the sidechain,
+    a playing transport, and a block size that changes from block to block (FL varies it). Writes
+    raw float output, one file per preset, so two builds can be compared bit for bit. Not a test. */
+struct DumpHead : juce::AudioPlayHead
+{
+    double bpm = 90.0, ppq = 0.0; bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo p; p.setBpm (bpm); p.setPpqPosition (ppq); p.setIsPlaying (playing); return p;
+    }
+};
+
+void testHostReportAndHints()
+{
+    section ("Host readout and the quiet-sidechain / no-MIDI hints (1.0.1)");
+    SirenProcessor p;
+    CHECK (p.setBusesLayout (layout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo())), "sidechain enabled");
+    p.prepareToPlay (48000.0, 512);
+    CHECK (p.hostReport().contains ("No audio has been processed yet"), "says when nothing has played");
+
+    DumpHead head;
+    p.setPlayHead (&head);
+    auto run = [&] (int blocks, float sideLevel, bool withNote)
+    {
+        Vowel v;
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::AudioBuffer<float> buf (4, 512);
+            for (int s = 0; s < 512; ++s)
+            {
+                const float x = v.next();
+                buf.setSample (0, s, x); buf.setSample (1, s, x);
+                const float beat = sideLevel * (float) std::sin (0.05 * (b * 512 + s));
+                buf.setSample (2, s, beat); buf.setSample (3, s, beat);
+            }
+            juce::MidiBuffer midi;
+            if (withNote && b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            p.processBlock (buf, midi);
+            head.ppq += 512 * head.bpm / 60.0 / 48000.0;
+        }
+    };
+    run (20, 0.0f, false);   // Serato: connected, silent
+    auto r = p.hostReport();
+    std::printf ("%s", r.toRawUTF8());
+    CHECK (r.contains ("Tempo from host: 90.00 BPM") && r.contains ("Play position from host: yes") && r.contains ("Host says playing: yes"),
+           "the host's tempo, position and transport");
+    CHECK (r.contains ("Sidechain: connected, silent") && r.contains ("MIDI received: 0 notes"), "a silent sidechain and no MIDI");
+    run (20, 0.5f, true);    // FL Studio: a routed beat and a MIDI note
+    r = p.hostReport();
+    CHECK (r.contains ("Sidechain: connected, -6.0 dB peak") && r.contains ("MIDI received: 1 notes"), "a routed beat's level and the MIDI note");
+    CHECK (p.hostReport().contains ("connected, silent"), "the peak is since the previous report");
+    p.setPlayHead (nullptr);
+
+    // Hints wait 4 s of playback with nothing arriving, and reset when something does.
+    siren::VisualState vs;
+    siren::ui::Telemetry tm;
+    vs.playing.store (true); vs.sideConnected.store (true); vs.sideSignal.store (false);
+    double now = 0.0;
+    for (int f = 0; f < 200; ++f) tm.update (vs, now += 1.0 / 60.0);   // 3.3 s
+    CHECK (tm.sideQuietSeconds > 3.0f && tm.sideQuietSeconds < 4.0f, "not yet after 3.3 s (%.2f)", (double) tm.sideQuietSeconds);
+    for (int f = 0; f < 60; ++f) tm.update (vs, now += 1.0 / 60.0);
+    CHECK (tm.sideQuietSeconds >= 4.0f && tm.midiQuietSeconds >= 4.0f, "shown after 4 s of playback");
+    vs.sideSignal.store (true); vs.midiNotesSeen.store (1);
+    tm.update (vs, now += 1.0 / 60.0);
+    CHECK (tm.sideQuietSeconds == 0.0f && tm.midiQuietSeconds == 0.0f, "cleared as soon as a beat or a note arrives");
+    vs.sideSignal.store (false); vs.playing.store (false);
+    for (int f = 0; f < 600; ++f) tm.update (vs, now += 1.0 / 60.0);
+    CHECK (tm.sideQuietSeconds == 0.0f, "a stopped host never counts");
+
+    // Optional picture of the hint (SIREN_SNAPSHOT_DIR): Beat mode, Serato-style silent sidechain.
+    const auto snapDir = juce::SystemStats::getEnvironmentVariable ("SIREN_SNAPSHOT_DIR", {});
+    if (snapDir.isNotEmpty())
+    {
+        SirenProcessor q;
+        q.setBusesLayout (layout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo()));
+        q.prepareToPlay (48000.0, 512);
+        DumpHead h2;
+        q.setPlayHead (&h2);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (q.createEditor());
+        auto* editor = dynamic_cast<SirenEditor*> (ed.get());
+        Vowel v;
+        for (int k = 0; k < 300; ++k)
+        {
+            juce::AudioBuffer<float> buf (4, 512);
+            buf.clear();
+            for (int s = 0; s < 512; ++s) { const float x = v.next(); buf.setSample (0, s, x); buf.setSample (1, s, x); }
+            juce::MidiBuffer midi;
+            q.processBlock (buf, midi);
+            h2.ppq += 512 * h2.bpm / 60.0 / 48000.0;
+            pumpMessages (17);
+        }
+        for (bool pro : { false, true })
+        {
+            editor->setProMode (pro);
+            pumpMessages (100);
+            const auto img = editor->getCanvas().createComponentSnapshot (editor->getCanvas().getLocalBounds(), true, 1.0f);
+            const auto out = juce::File (snapDir).getChildFile (juce::String ("siren_hint_") + (pro ? "pro" : "easy") + ".png");
+            out.deleteFile();
+            juce::FileOutputStream os (out);
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+        q.setPlayHead (nullptr);
+    }
+}
+
+void dumpPresets (const juce::File& folder)
+{
+    folder.createDirectory();
+    const auto& all = siren::factoryPresets();
+    const int blockSizes[] = { 512, 384, 1024, 97, 256, 441, 128, 700 };
+    int followedBeat = 0;
+    for (int i = 0; i < (int) all.size(); ++i)
+    {
+        auto p = std::make_unique<SirenProcessor>();
+        p->setBusesLayout (layout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo()));
+        p->prepareToPlay (48000.0, 1024);
+        DumpHead head;
+        p->setPlayHead (&head);
+        p->loadFactoryPreset (i);
+        pumpMessages (30);
+        Vowel v; v.sr = 48000.0;
+        juce::MemoryOutputStream out;
+        int64_t t = 0;
+        for (int b = 0; t < (int64_t) (48000 * 12); ++b)
+        {
+            const int n = blockSizes[b % 8];
+            // The vocal walks a C major melody; the beat plays C, Am, F, G (one bar each at 90 BPM)
+            // with a kick, then 3 s of silence on the sidechain (a breakdown), then the beat again.
+            juce::AudioBuffer<float> buf (4, n);
+            for (int s = 0; s < n; ++s)
+            {
+                const double sec = (double) (t + s) / 48000.0;
+                const int mel[] = { 60, 62, 64, 65, 67, 69, 71, 72 };
+                v.midi = mel[(int) (sec * 3.0) % 8];
+                const float x = v.next();
+                buf.setSample (0, s, x); buf.setSample (1, s, x);
+                const int roots[] = { 0, 9, 5, 7 };
+                const bool minor = ((int) (sec / (60.0 / 90.0 * 4.0)) % 4) == 1;
+                const int root = roots[(int) (sec / (60.0 / 90.0 * 4.0)) % 4];
+                float beat = 0.0f;
+                if (! (sec >= 6.0 && sec < 9.0))
+                {
+                    const int tones[] = { 0, minor ? 3 : 4, 7 };
+                    for (int k : tones)
+                    {
+                        const double f = 440.0 * std::pow (2.0, (60 + root + k - 69) / 12.0);
+                        for (int h = 1; h <= 4; ++h) beat += (float) (0.04 / h * std::sin (2.0 * juce::MathConstants<double>::pi * f * h * sec));
+                    }
+                    const double ph = std::fmod (sec, 60.0 / 90.0);
+                    if (ph < 0.08) beat += (float) (0.5 * std::exp (-ph * 40.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 55.0 * ph));
+                }
+                buf.setSample (2, s, beat); buf.setSample (3, s, beat);
+            }
+            juce::MidiBuffer midi;
+            p->processBlock (buf, midi);
+            head.ppq += n * head.bpm / 60.0 / 48000.0;
+            out.write (buf.getReadPointer (0), (size_t) n * sizeof (float));
+            out.write (buf.getReadPointer (1), (size_t) n * sizeof (float));
+            t += n;
+        }
+        p->setPlayHead (nullptr);
+        if (p->getVisualState().chordSource.load() == 1 || p->getVisualState().chordSource.load() == 2) ++followedBeat;
+        folder.getChildFile (juce::String (i).paddedLeft ('0', 3) + ".f32").replaceWithData (out.getData(), out.getDataSize());
+    }
+    std::printf ("dumped %d presets to %s (%d ended on a chord from the sidechain beat or the Chord Map)\n", (int) all.size(), folder.getFullPathName().toRawUTF8(), followedBeat);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (const char* dir = std::getenv ("SIREN_DUMP")) { dumpPresets (juce::File (dir)); return 0; }
 
     // SIREN_ONLY=sound runs only the sound-change test (debugging).
     if (const char* only = std::getenv ("SIREN_ONLY"); only != nullptr && juce::String (only) == "sound")
@@ -824,6 +994,7 @@ int main()
     testAudition();
     testEditor();
     testIdentity();
+    testHostReportAndHints();
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

@@ -46,6 +46,7 @@ struct VisualState
     std::atomic<float> tuningCents { 0.0f };
     std::atomic<bool>  sideSignal { false };       // the sidechain carries sound
     std::atomic<bool>  sideConnected { false };    // the host feeds the sidechain bus at all
+    std::atomic<int>   midiNotesSeen { 0 };        // 1.0.1: note-ons since load (written by the plug-in, not the engine)
 
     // The Chord Map lane.
     std::atomic<double> ppq { 0.0 };               // song position of the vocal being heard

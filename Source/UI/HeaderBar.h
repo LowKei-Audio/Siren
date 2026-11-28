@@ -40,6 +40,8 @@ private:
     void stepPreset (int delta);
     void savePreset();
     void showSettingsMenu();
+    void showSeratoGuide();    // 1.0.1
+    void showHostReadout();    // 1.0.1
     void showLocksMenu();
 
     SirenProcessor& proc;

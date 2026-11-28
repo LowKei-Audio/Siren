@@ -76,6 +76,11 @@ public:
     siren::PresetManager& getPresets() noexcept            { return presets; }
     siren::MidiLearn& getMidiLearn() noexcept              { return midiLearn; }
     siren::VisualState& getVisualState() noexcept          { return engine.getVisualState(); }
+
+    /** 1.0.1: what this host sends Siren (tempo, position, transport, MIDI, sidechain), as one
+        plain-text block for Settings > Host readout and its COPY REPORT. Message thread. The
+        sidechain peak is the loudest sample since the previous report. */
+    juce::String hostReport();
     const siren::SirenEngine& getEngine() const noexcept   { return engine; }
     siren::SirenEngine& getEngine() noexcept               { return engine; }
     siren::AuditionPlayer& getAudition() noexcept          { return audition; }
@@ -122,6 +127,17 @@ public:
     int getNumBindings() const noexcept { return (int) bindings.size(); }
 
 private:
+    // 1.0.1 Host readout: the audio thread writes, hostReport() reads. Read-only observation;
+    // nothing here changes what Siren hears or plays.
+    struct HostInfo
+    {
+        std::atomic<double> bpm { 0.0 }, ppq { 0.0 }, sampleRate { 0.0 };
+        std::atomic<bool> hasBpm { false }, hasPpq { false }, playing { false }, sideBus { false };
+        std::atomic<int> block { 0 }, midiNotes { 0 }, midiCcs { 0 };
+        std::atomic<float> sidePeak { 0.0f };
+        std::atomic<juce::int64> blocks { 0 };
+    } host;
+
     void timerCallback() override;       // MIDI learn values
     void updateEngineParams() noexcept;
     void updateSound() noexcept;         // per block: parameters, or a fade-to-dry sound change

@@ -38,6 +38,9 @@ struct Telemetry
     int follow = 0, chord = 0, chordSource = 0, liveChord = 0, key = -1;
     float chordConfidence = 0.0f, tuningCents = 0.0f;
     bool sideSignal = false, sideConnected = false;
+    float sideQuietSeconds = 0.0f;            // 1.0.1: host playing, sidechain connected, no sound on it
+    int   midiNotesSeen = 0;                  // 1.0.1: note-ons since load
+    float midiQuietSeconds = 0.0f;            // 1.0.1: host playing in a MIDI mode, no note has ever arrived
     double chordChangedAt = -10.0;            // animation: when the chord in use last changed
 
     // The Chord Map lane.
@@ -110,6 +113,10 @@ struct Telemetry
 
         ppq      = v.ppq.load (rl);
         playing  = v.playing.load (rl);
+        midiNotesSeen = v.midiNotesSeen.load (rl);
+        // A normal pause or a short gap never counts: the hints below wait 4 s of playback.
+        sideQuietSeconds = playing && sideConnected && ! sideSignal ? sideQuietSeconds + dt : 0.0f;
+        midiQuietSeconds = playing && midiNotesSeen == 0 ? midiQuietSeconds + dt : 0.0f;
         mapSlots = v.mapSlots.load (rl);
         swap     = v.swap.load (rl);
 
