@@ -16,11 +16,20 @@
 // that Beat mode listens to. MIDI: held notes drive MIDI Chord and MIDI Notes
 // modes (any channel); CCs feed MIDI learn.
 //
-// Session data (never in presets): the view mode, Mix Lock, Latency, the MIDI
-// map, A/B, Ripple locks and the Chord Map (the song's chords on the timeline).
+// Session data (never in presets): the view mode, Mix Lock, Latency, the Beat Link
+// channel, the MIDI map, A/B, Ripple locks and the Chord Map (the song's chords on the
+// timeline).
+//
+// 1.1.0 Beat Link: where the beat comes from, in order:
+//   1. the host's sidechain, while it carries sound (it stays in charge for 1 s of quiet);
+//   2. Siren Link on the chosen channel (default 1), through shared memory: the route for
+//      Serato Studio, which cannot feed a plug-in's sidechain;
+//   3. nothing: Beat mode follows the vocal's key, exactly as in 1.0.1.
+// With no Siren Link running, the output is bit-identical to 1.0.1.
 
 #include "Audition/AuditionPlayer.h"
 #include "DSP/SirenEngine.h"
+#include "Link/BeatLink.h"
 #include "Presets/PresetManager.h"
 #include "State/MidiLearn.h"
 #include "State/SoundChangeGate.h"
@@ -28,6 +37,8 @@
 #include "State/StateSchema.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
+
+#include <limits>
 
 class SirenProcessor final : public juce::AudioProcessor,
                              private juce::Timer
@@ -81,6 +92,8 @@ public:
         plain-text block for Settings > Host readout and its COPY REPORT. Message thread. The
         sidechain peak is the loudest sample since the previous report. */
     juce::String hostReport();
+    /** 1.1.0: one line on the Beat Link (channel, sender, in use or standing by). */
+    juce::String linkReport() const;
     const siren::SirenEngine& getEngine() const noexcept   { return engine; }
     siren::SirenEngine& getEngine() noexcept               { return engine; }
     siren::AuditionPlayer& getAudition() noexcept          { return audition; }
@@ -103,6 +116,10 @@ public:
         A session setting; the host is told about the new latency. Message thread. */
     bool isLiveLatency() const noexcept { return liveLatencyWanted.load(); }
     void setLiveLatency (bool live);
+
+    /** Beat Link channel: 0 = off, 1..4 (default 1). A session setting. Message thread. */
+    int  getLinkChannel() const noexcept { return linkChannelWanted.load(); }
+    void setLinkChannel (int channel);
 
     /** Clears the learned Chord Map (message thread). */
     void clearChordMap();
@@ -137,6 +154,15 @@ private:
         std::atomic<float> sidePeak { 0.0f };
         std::atomic<juce::int64> blocks { 0 };
     } host;
+
+    // 1.1.0 Beat Link. The mapping is opened once (constructor); the reader runs on the
+    // audio thread. SIREN_LINK_REGION overrides the region name (tests).
+    siren::link::Mapping linkMap;
+    siren::link::Reader linkReader { linkMap };
+    std::atomic<int> linkChannelWanted { 1 };
+    juce::int64 sideQuietSamples = std::numeric_limits<juce::int64>::max() / 2;   // audio thread
+    /** Audio thread: the beat from Siren Link when the sidechain is not in charge. */
+    void pullLinkedBeat (const float*& scL, const float*& scR, bool hostSide, float hostSidePeak, int n) noexcept;
 
     void timerCallback() override;       // MIDI learn values
     void updateEngineParams() noexcept;

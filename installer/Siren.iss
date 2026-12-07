@@ -1,15 +1,17 @@
 ; Siren Windows installer (Inno Setup 6).
-; Built by CI: iscc /DAppVersion=1.0.0 /DBuildDir=..\build installer\Siren.iss
-; Installs the VST3 and CLAP plug-ins to the standard shared folders (every DAW
-; scans them) and, optionally, the standalone app with a Start menu shortcut.
+; Built by CI: iscc /DAppVersion=1.1.0 /DBuildDir=..\build installer\Siren.iss
+; Installs the VST3 and CLAP plug-ins (Siren, and from 1.1.0 its companion Siren Link)
+; to the standard shared folders (every DAW scans them) and, optionally, the standalone
+; app with a Start menu shortcut.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\build"
 #endif
 #define Artefacts BuildDir + "\Siren_artefacts\Release"
+#define LinkArtefacts BuildDir + "\SirenLinkPlugin_artefacts\Release"
 
 [Setup]
 AppId={{C736271A-B2F7-42DB-9240-5123823A2CD1}
@@ -36,13 +38,16 @@ Name: "plugins"; Description: "Plug-ins only"
 Name: "custom"; Description: "Custom"; Flags: iscustom
 
 [Components]
-Name: "vst3"; Description: "VST3 plug-in (Serato Studio, FL Studio, Ableton Live, Cubase, Studio One)"; Types: full plugins custom
-Name: "clap"; Description: "CLAP plug-in (Bitwig Studio, Reaper, FL Studio)"; Types: full plugins custom
+Name: "vst3"; Description: "VST3 plug-ins: Siren and Siren Link (Serato Studio, FL Studio, Ableton Live, Cubase, Studio One)"; Types: full plugins custom
+Name: "clap"; Description: "CLAP plug-ins: Siren and Siren Link (Bitwig Studio, Reaper, FL Studio)"; Types: full plugins custom
 Name: "standalone"; Description: "Standalone app with the vocal and beat players (no DAW needed)"; Types: full
 
 [Files]
 Source: "{#Artefacts}\VST3\Siren.vst3\*"; DestDir: "{commoncf64}\VST3\Siren.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Artefacts}\CLAP\Siren.clap"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion
+; Siren Link (1.1.0): goes on the beat's track and carries the beat to Siren (no sidechain routing).
+Source: "{#LinkArtefacts}\VST3\Siren Link.vst3\*"; DestDir: "{commoncf64}\VST3\Siren Link.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#LinkArtefacts}\CLAP\Siren Link.clap"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion
 Source: "{#Artefacts}\Standalone\Siren.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
 Source: "..\docs\README.pdf"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\README.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme

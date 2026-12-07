@@ -115,22 +115,30 @@ void ChordRibbon::paint (juce::Graphics& g)
     else if (follow == Follow::MidiNotes) what = tm.chordSource == (int) ChordSource::Midi ? "SINGING THE NOTES YOU HOLD" : "HOLD MIDI NOTES TO SING THEM";
     else if (follow == Follow::Key) what = "SCALE STEPS IN THE KEY";
     else what = juce::String (sources[juce::jlimit (0, 4, tm.chordSource)]);
+    if (tm.chordSource == (int) ChordSource::Beat && tm.linkInUse) what << " (SIREN LINK " << tm.linkChannel << ")";
     g.setColour (kScreenText);
     g.drawText (what, top, juce::Justification::centredLeft);
 
     // 1.0.1: after 4 s of playback with nothing arriving, say what Siren is doing instead of
     // asking for something the host may never send (Serato Studio sends effects no sidechain
-    // audio and no MIDI). Purely text: the sound is the same either way.
+    // audio and no MIDI). 1.1.0: the beat can come from Siren Link instead, so say how.
+    // Purely text: the sound is the same either way.
     constexpr float kQuietHint = 4.0f;
+    constexpr int kLinkRateMismatch = 3;   // link::Reader::Status::RateMismatch
     const juce::String keyText = tm.key >= 0 ? " (" + juce::String (keyName (tm.key)).toUpperCase() + ")" : juce::String();
+    const juce::String linkName = "Siren Link " + juce::String (tm.linkChannel);
     juce::String info;
     if (follow == Follow::Beat && ! tm.sideSignal && tm.chordSource == (int) ChordSource::Map)
-        info = "Sidechain quiet: playing the Chord Map";
+        info = "Beat quiet: playing the Chord Map";
+    else if (follow == Follow::Beat && ! tm.sideSignal && tm.linkStatus == kLinkRateMismatch)
+        info = linkName + " runs at another sample rate: using the key meanwhile";
+    else if (follow == Follow::Beat && ! tm.sideSignal && tm.linkInUse)
+        info = linkName + " is connected: play the beat";
     else if (follow == Follow::Beat && ! tm.sideSignal && tm.sideConnected && tm.sideQuietSeconds >= kQuietHint)
-        info = "No beat on the sidechain: following the vocal's key" + keyText + ". For an exact key, set Key";
+        info = "No beat heard: following the vocal's key" + keyText + ". Put Siren Link on the beat, or set Key";
     else if (follow == Follow::Beat && ! tm.sideSignal)
-        info = tm.sideConnected ? "No sound on the sidechain yet: play the beat"
-                                : "Route your beat into Siren's sidechain (using the key meanwhile)";
+        info = tm.sideConnected ? "No beat heard yet: play the beat"
+                                : "Put Siren Link on the beat, or route it into the sidechain (using the key meanwhile)";
     else if ((follow == Follow::MidiChord || follow == Follow::MidiNotes) && tm.midiNotesSeen == 0 && tm.midiQuietSeconds >= kQuietHint)
         info = "No MIDI arriving (some hosts send effects none): try Follow Beat or Key";
     else if (follow == Follow::MidiChord && tm.chordSource != (int) ChordSource::Midi)
@@ -142,6 +150,8 @@ void ChordRibbon::paint (juce::Graphics& g)
             info << "   |   BEAT TUNED " << (tm.tuningCents > 0.0f ? "+" : "") << juce::String (juce::roundToInt (tm.tuningCents)) << " CENTS";
         if (follow == Follow::Beat && tm.chordSource == (int) ChordSource::Map && tm.liveChord > 0 && tm.liveChord != tm.chord)
             info << "   |   HEARING " << juce::String (chordName (tm.liveChord));
+        if (follow == Follow::Beat && tm.linkInUse)
+            info << "   |   BEAT FROM SIREN LINK " << tm.linkChannel;
     }
     const bool noMidiHint = (follow == Follow::MidiChord || follow == Follow::MidiNotes) && tm.midiNotesSeen == 0 && tm.midiQuietSeconds >= kQuietHint;
     g.setColour ((chordMode && ! tm.sideSignal && follow == Follow::Beat) || noMidiHint ? juce::Colour (0xffffc46b) : kScreenDim);

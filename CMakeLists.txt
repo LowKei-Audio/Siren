@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Siren VERSION 1.0.1 LANGUAGES C CXX)
+project(Siren VERSION 1.1.0 LANGUAGES C CXX)
 
 # Product identity, shared by the plug-in and the plug-in tests (so the tests check the real values).
 set(SIREN_PRODUCT_NAME "Siren")
@@ -39,10 +39,21 @@ add_library(SirenDSP STATIC
 target_include_directories(SirenDSP PUBLIC Source)
 set_target_properties(SirenDSP PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Beat Link (1.1.0): the beat from Siren Link to every Siren through OS shared memory
+# (no sidechain routing; Serato Studio has none). JUCE-free, so the DSP tests cover it.
+add_library(SirenLink STATIC Source/Link/BeatLink.cpp)
+target_include_directories(SirenLink PUBLIC Source)
+set_target_properties(SirenLink PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(SirenLink PUBLIC rt)   # shm_open on older glibc
+endif()
+
 if(MSVC)
     target_compile_options(SirenDSP PRIVATE /W4)
+    target_compile_options(SirenLink PRIVATE /W4)
 else()
     target_compile_options(SirenDSP PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(SirenLink PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -126,6 +137,7 @@ if(SIREN_BUILD_PLUGIN)
     target_link_libraries(Siren
         PRIVATE
             SirenDSP
+            SirenLink
             juce::juce_audio_utils
             juce::juce_dsp
         PUBLIC
@@ -139,21 +151,72 @@ if(SIREN_BUILD_PLUGIN)
             CLAP_FEATURES audio-effect pitch-shifter stereo)
     endif()
 
+    # -----------------------------------------------------------------------
+    # Siren Link (1.1.0): the companion on the beat's track. Passes audio through
+    # untouched and shares it with every Siren over Beat Link (Source/Link).
+    # -----------------------------------------------------------------------
+    set(SIREN_LINK_PLUGIN_SOURCES
+        Source/LinkPlugin/LinkProcessor.cpp
+        Source/LinkPlugin/LinkEditor.cpp)
+    set(SIREN_LINK_UI_SOURCES
+        Source/UI/Theme.cpp
+        Source/UI/SirenLookAndFeel.cpp)
+
+    juce_add_plugin(SirenLinkPlugin
+        COMPANY_NAME              "${SIREN_COMPANY_NAME}"
+        COMPANY_WEBSITE           "https://lkshot.com"
+        BUNDLE_ID                 com.lowkei.sirenlink
+        PLUGIN_MANUFACTURER_CODE  Lwki
+        PLUGIN_CODE               SrnL              # permanent once released
+        PRODUCT_NAME              "Siren Link"
+        FORMATS                   VST3
+        IS_SYNTH                  FALSE
+        NEEDS_MIDI_INPUT          FALSE
+        NEEDS_MIDI_OUTPUT         FALSE
+        IS_MIDI_EFFECT            FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        VST3_CATEGORIES           Fx Tools
+        COPY_PLUGIN_AFTER_BUILD   FALSE)
+
+    target_sources(SirenLinkPlugin PRIVATE ${SIREN_LINK_PLUGIN_SOURCES} ${SIREN_LINK_UI_SOURCES})
+    target_compile_definitions(SirenLinkPlugin PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0)
+    target_link_libraries(SirenLinkPlugin
+        PRIVATE
+            SirenDSP
+            SirenLink
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags
+            juce::juce_recommended_warning_flags)
+
+    if(SIREN_BUILD_CLAP)
+        clap_juce_extensions_plugin(TARGET SirenLinkPlugin
+            CLAP_ID       "com.lowkei.sirenlink"
+            CLAP_FEATURES audio-effect utility analyzer stereo)
+    endif()
+
     # Plugin-level tests: real processor + editor, no host.
     if(SIREN_BUILD_TESTS)
         juce_add_console_app(SirenPluginTests PRODUCT_NAME "SirenPluginTests")
-        target_sources(SirenPluginTests PRIVATE Tests/PluginTests.cpp ${SIREN_PLUGIN_SOURCES} ${SIREN_UI_SOURCES})
+        target_sources(SirenPluginTests PRIVATE Tests/PluginTests.cpp ${SIREN_PLUGIN_SOURCES} ${SIREN_UI_SOURCES} ${SIREN_LINK_PLUGIN_SOURCES})
         target_include_directories(SirenPluginTests PRIVATE Source)
         target_compile_definitions(SirenPluginTests PRIVATE
             JucePlugin_Name="${SIREN_PRODUCT_NAME}"
             JucePlugin_Manufacturer="${SIREN_COMPANY_NAME}"
             JucePlugin_VersionString="${PROJECT_VERSION}"
             JUCE_MODAL_LOOPS_PERMITTED=1   # tests pump the message loop (latency updates, MIDI learn timer)
+            SIREN_LINK_NO_ENTRY=1          # Siren Link's processor is tested in the same binary as Siren's
             JUCE_USE_MP3AUDIOFORMAT=1
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0)
         target_link_libraries(SirenPluginTests PRIVATE
             SirenDSP
+            SirenLink
             juce::juce_audio_utils
             juce::juce_dsp
             juce::juce_recommended_config_flags)
@@ -166,7 +229,7 @@ endif()
 if(SIREN_BUILD_TESTS)
     enable_testing()
     add_executable(SirenTests Tests/DspTests.cpp)
-    target_link_libraries(SirenTests PRIVATE SirenDSP)
+    target_link_libraries(SirenTests PRIVATE SirenDSP SirenLink)
     add_test(NAME SirenDSP COMMAND SirenTests)
 
     if(SIREN_BUILD_PLUGIN)

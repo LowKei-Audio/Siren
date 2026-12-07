@@ -281,6 +281,12 @@ void HeaderBar::showSettingsMenu()
     menu.addItem (25, "Heat Shield (output limiter)", true, shield->getValue() >= 0.5f);
 
     menu.addSeparator();
+    juce::PopupMenu linkMenu;
+    const int link = proc.getLinkChannel();
+    for (int c = 1; c <= 4; ++c)
+        linkMenu.addItem (50 + c, "Channel " + juce::String (c) + (c == 1 ? " (default)" : ""), true, link == c);
+    linkMenu.addItem (50, "Off (sidechain only)", true, link == 0);
+    menu.addSubMenu ("Beat Link (hear the beat from Siren Link)", linkMenu);
     menu.addItem (33, "Clear the Chord Map (the chords learned for this song)");
     menu.addSeparator();
     menu.addItem (32, "MIDI notes drive MIDI Chord and MIDI Notes modes", false);
@@ -309,6 +315,7 @@ void HeaderBar::showSettingsMenu()
         else if (r == 3) Theme::get().setIntensity (1.0f);
         else if (r == 10 || r == 11) self.proc.setLiveLatency (r == 11);
         else if (r == 33) self.proc.clearChordMap();
+        else if (r >= 50 && r <= 54) self.proc.setLinkChannel (r - 50);
         else if (r >= 101 && r <= 112) setValue (pid::seed, (float) (r - 100));
         else if (r == 25)
         {
@@ -328,14 +335,17 @@ void HeaderBar::showSettingsMenu()
 void HeaderBar::showSeratoGuide()
 {
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Using Siren in Serato Studio",
-        "Load Siren on the vocal's deck or pads.\n\n"
-        "Serato Studio cannot send audio to a plug-in's sidechain (its Sidechain button loads Serato's own "
-        "effect), so Siren hears no beat there. In Beat mode it then follows the key it hears in the vocal: "
-        "every harmony stays in the song's key. For an exact key from the first note, set Key in the Harmony panel.\n\n"
+        "1. Load Siren on the vocal's deck or pads (Follow: Beat).\n"
+        "2. Load Siren Link on the deck or pads that play the beat (its chords and bass).\n"
+        "3. Play. Siren hears the beat through Siren Link and follows its chords. The chord screen says "
+        "BEAT FROM SIREN LINK 1.\n\n"
+        "Serato Studio cannot send audio to a plug-in's sidechain, so Siren Link carries the beat instead. "
+        "Both use channel 1 unless you change it (Siren: Settings > Beat Link; Siren Link: its channel buttons). "
+        "Use another channel for a second song or beat.\n\n"
+        "Without Siren Link, Beat mode follows the key it hears in the vocal. For an exact key from the first "
+        "note, set Key in the Harmony panel.\n\n"
         "Serato Studio sends no MIDI to effects, so MIDI Chord and MIDI Notes have nothing to follow there: "
-        "use Beat or Key.\n\n"
-        "In FL Studio and other DAWs, route the beat into Siren's sidechain for the chord-following Beat mode "
-        "and the Chord Map.",
+        "use Beat or Key.",
         "OK", this);
 }
 

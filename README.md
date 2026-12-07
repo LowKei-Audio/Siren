@@ -4,7 +4,7 @@
 
 Siren turns one vocal into a stack, and the stack follows the chords of the beat it is sung over:
 
-- **Beat mode:** route the instrumental into Siren's sidechain. Siren hears the chord under every word: major, minor, 7, maj7, m7, sus2, sus4, dim and power chords on all 12 roots. It works through drums and noise, and on beats tuned away from A440.
+- **Beat mode:** route the instrumental into Siren's sidechain, or put **Siren Link** on the beat (1.1.0: no routing needed, made for Serato Studio). Siren hears the chord under every word: major, minor, 7, maj7, m7, sus2, sus4, dim and power chords on all 12 roots. It works through drums and noise, and on beats tuned away from A440.
 - **Chord Map:** on the first play Siren writes the song's chords onto the timeline. From the next play it reads them ahead, so harmonies change exactly on the chord.
 - **Four harmony voices**, each with up to three **Choir** copies. They come in ten arrangements, or Custom intervals, with per-voice Level, Pan and Formant.
 - **Two natural doubles** and the **Siren**: an airy voice above the lead that sings into its own space, the Veil.
@@ -13,7 +13,7 @@ Siren turns one vocal into a stack, and the stack follows the chords of the beat
 
 The **Siren Song** display shows every voice at the pitch it really sings. Click a light to mute that voice.
 
-> **Status: 1.0.1 release** (Serato Studio guidance and a Host readout; the sound is unchanged). **1.0.0:** The pitch tracker, the chord listener and Chord Map, the TD-PSOLA voice engine, the doubles, the Siren voice and the Veil, the interactive GUI (Easy and Pro layouts, light and dark themes), 31 factory presets, MIDI learn, A/B compare with morph, Ripple, Mix Lock, the standalone vocal and beat players and the Windows installer are complete and tested.
+> **Status: 1.1.0 "Beat Link" release.** Siren Link carries the beat to Siren with no sidechain routing, so Beat mode and the Chord Map work in Serato Studio. **1.0.1:** Serato Studio guidance and a Host readout (the sound is unchanged). **1.0.0:** The pitch tracker, the chord listener and Chord Map, the TD-PSOLA voice engine, the doubles, the Siren voice and the Veil, the interactive GUI (Easy and Pro layouts, light and dark themes), 31 factory presets, MIDI learn, A/B compare with morph, Ripple, Mix Lock, the standalone vocal and beat players and the Windows installer are complete and tested.
 
 ---
 
@@ -21,6 +21,7 @@ The **Siren Song** display shows every voice at the pitch it really sings. Click
 
 | Version | Changes |
 |---|---|
+| 1.1.0 | **Beat Link: Beat mode and the Chord Map in Serato Studio.** New companion plug-in **Siren Link** (VST3 and CLAP, installed with Siren): put it on the beat's deck, pads or track. It passes the beat through untouched with zero latency and shares it with every Siren in the session on **Link channel 1 to 4**, through Windows shared memory, so it also works when a host runs plug-ins in separate processes (FL Studio's bridged mode, sandboxed hosts). Its screen shows the channel, whether it is sending, how many Sirens are listening, the beat's level and the chord it hears. **Off** stops sharing without removing it (two decks in a transition). A second Siren Link on a channel already in use is refused (with a message), never mixed in. **Siren** listens on channel 1 by default (Settings > *Beat Link*: Channel 1 to 4 or Off, saved with the session, never changed by presets). Where the beat comes from: a routed sidechain while it carries sound (it keeps charge through 1 s of quiet), then Siren Link, then the vocal's key as before. **FL Studio and every DAW with sidechain routing behave exactly as before.** The chord screen says *Beat from Siren Link 1* and gives Siren Link hints, and the Host readout has a Beat Link line. **Checked bit for bit:** every factory preset renders identically to 1.0.1 with the beat routed into the sidechain, and identically again with the beat sent through Siren Link instead (FL-style changing block sizes, transport playing). |
 | 1.0.1 | **Serato Studio, tested.** Serato Studio cannot send audio to a plug-in's sidechain: its Sidechain button loads Serato's own effect. It also sends effects no MIDI. Beat mode already handles this: with a silent sidechain it follows the key it hears in the vocal, bit for bit the same as Follow Key (Auto). A test now proves it. **New on the chord screen:** after 4 s of playback with the sidechain connected and silent, the screen says *No beat on the sidechain: following the vocal's key (…). For an exact key, set Key* instead of asking for a beat that cannot arrive. With the Chord Map in use it says *Sidechain quiet: playing the Chord Map*. In MIDI Chord and MIDI Notes, after 4 s of playback with no note ever received, it says *No MIDI arriving*. **New in Settings:** *Using Siren in Serato Studio*, and a **Host readout** (tempo, play position, transport, MIDI, sidechain level, sample rate, block, latency) with COPY REPORT. **Corrected:** the Serato steps in the user guide (there is no sidechain selector to pick a deck in). **FL Studio and every other DAW:** the sidechain, Beat mode and the Chord Map are untouched. Every factory preset renders bit for bit as in 1.0.0 with a beat routed into the sidechain, the transport playing and the block size changing from block to block, as FL Studio does. |
 | 1.0.0 | First release. |
 
@@ -30,13 +31,13 @@ The **Siren Song** display shows every voice at the pitch it really sings. Click
 
 | Item | Value |
 |---|---|
-| Name in DAWs | Siren (vendor LowKei Audio) |
+| Name in DAWs | Siren and Siren Link (vendor LowKei Audio) |
 | Installer name | LowKei Siren |
 | Manufacturer code | `Lwki` |
-| Plugin code | `Sirn` (permanent once released) |
-| Bundle / CLAP ID | `com.lowkei.siren` |
+| Plugin code | `Sirn`; Siren Link `SrnL` (permanent once released) |
+| Bundle / CLAP ID | `com.lowkei.siren`; Siren Link `com.lowkei.sirenlink` |
 | Formats | VST3, CLAP, Standalone (Windows 64-bit) |
-| Target hosts | FL Studio, Ableton Live, Reaper, Studio One, Cubase, Bitwig (sidechain Beat mode); Serato Studio (Beat mode follows the vocal's key, or Key) |
+| Target hosts | Serato Studio (Beat mode through Siren Link), FL Studio, Ableton Live, Reaper, Studio One, Cubase, Bitwig (sidechain or Siren Link) |
 
 ---
 
@@ -44,7 +45,7 @@ The **Siren Song** display shows every voice at the pitch it really sings. Click
 
 | Area | What you get |
 |---|---|
-| Follow | Beat (sidechain chords + Chord Map), Key (Auto or 12 keys × 8 scales), MIDI Chord, MIDI Notes, Fixed |
+| Follow | Beat (chords from the sidechain or Siren Link, + Chord Map), Key (Auto or 12 keys × 8 scales), MIDI Chord, MIDI Notes, Fixed |
 | Chord listener | 4096-point FFT chroma with peak picking, bass chroma, tuning estimate, 108 chord templates, hysteresis (Ear: Fast, Normal, Steady), key detection (Krumhansl-Kessler) |
 | Chord Map | 16th-note slots, vote-based learning, read ahead by a 32nd note, Learn + Use / Live Only / Locked, saved with the session |
 | Voices | 4 harmonies (TD-PSOLA, formants preserved), Interval or Shift, Level, Pan, Formant, Mute; Tightness, Glide, Humanize, Choir (up to 3 copies each), Character |
@@ -52,6 +53,7 @@ The **Siren Song** display shows every voice at the pitch it really sings. Click
 | Siren | Level, Pitch (octave up, fifth up, octave + fifth, two octaves, octave down), Air, Drift, Space (Veil: 16-line FDN, 1 to 20 s), Haunt (stack into the Veil) |
 | Stack bus | Level, Low Cut, Air, Glue, Width |
 | Setup | Range (Soprano, Alto/Tenor, Low Male, Rap/Spoken, Instrument), Sensitivity, Latency (Studio 15 ms or Live 3 ms), Heat Shield |
+| Beat Link | Siren Link on the beat (zero latency, pass-through), 4 channels or Off, cross-process shared memory, listener count, one sender per channel |
 | Workflow | Easy/Pro views, 31 presets in 7 categories, user presets, A/B with morph, Ripple with locks, MIDI learn everywhere, Mix Lock |
 
 See [docs/README.md](docs/README.md) for the user guide and [docs/Siren_Design_Doc.md](docs/Siren_Design_Doc.md) for the design and the competitive analysis.
@@ -80,7 +82,7 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Output goes to `build/Siren_artefacts/Release/`: `VST3/Siren.vst3`, `CLAP/Siren.clap` and `Standalone/Siren.exe`.
+Output goes to `build/Siren_artefacts/Release/`: `VST3/Siren.vst3`, `CLAP/Siren.clap` and `Standalone/Siren.exe`; Siren Link goes to `build/SirenLinkPlugin_artefacts/Release/`: `VST3/Siren Link.vst3` and `CLAP/Siren Link.clap`.
 
 | CMake option | Default | Purpose |
 |---|---|---|
@@ -91,8 +93,9 @@ Output goes to `build/Siren_artefacts/Release/`: `VST3/Siren.vst3`, `CLAP/Siren.
 | `SIREN_CLAP_JUCE_PATH` | empty | Use a local clap-juce-extensions checkout |
 
 - **DSP tests only** (fast, no JUCE): `cmake -S . -B build -DSIREN_BUILD_PLUGIN=OFF`
-- **Editor screenshots:** set `SIREN_SNAPSHOT_DIR` before running `SirenPluginTests`. It writes Easy and Pro, each in dark and light, plus the quiet-sidechain hint.
-- **Release check (bit-for-bit sound):** `SIREN_DUMP=<folder>` makes `SirenPluginTests` render every factory preset the way FL Studio drives it (beat on the sidechain, transport playing, changing block sizes) and write raw output. Compare two builds' folders: they must match exactly unless a release means to change the sound.
+- **Editor screenshots:** set `SIREN_SNAPSHOT_DIR` before running `SirenPluginTests`. It writes Easy and Pro, each in dark and light, the quiet-sidechain hint and Siren Link's screen.
+- **Release check (bit-for-bit sound):** `SIREN_DUMP=<folder>` makes `SirenPluginTests` render every factory preset the way FL Studio drives it (beat on the sidechain, transport playing, changing block sizes) and write raw output. Compare two builds' folders: they must match exactly unless a release means to change the sound. Add `SIREN_DUMP_VIA_LINK=1` to send the beat through Siren Link instead (Siren's sidechain off): the folder must match the routed one exactly.
+- **Beat Link region:** both plug-ins open the shared region `Local\LowKeiSirenBeatLink.v1` (Windows) or `/lowkei-siren-beatlink-v1-<uid>` (Linux). `SIREN_LINK_REGION` overrides the name; the test programs use a private one per run.
 - **Documentation:** `python3 tools/build_docs.py` rebuilds the `.txt` and `.pdf` versions of every `.md` document. It needs pandoc and wkhtmltopdf.
 
 ---
@@ -101,11 +104,11 @@ Output goes to `build/Siren_artefacts/Release/`: `VST3/Siren.vst3`, `CLAP/Siren.
 
 | Suite | What it checks |
 |---|---|
-| `SirenTests` (DSP, no JUCE) | **Theory:** tables. **HarmonyBrain:** Key, Beat chord tones, passing notes, MIDI Notes, Fixed, octaves, no unisons. **ChordListener:** six-chord progressions clean, with drums and noise, at +35 and -25 cents, under a melody, silence hold and release, the key estimate. **Chord Map:** votes, lookup, persistence. **Voices:** harmony pitch within cents, Tightness, formant preservation and Formant, MIDI Notes, the Siren voice, the Veil tail, doubles. **Engine:** latency and dry alignment, bypass, Beat mode end to end, Beat mode with a connected but silent sidechain (1.0.1: identical to Key Auto, correct diatonic harmony), the Chord Map removing the detection lag, the fade-to-dry sound change, bit-exact output at any block size, NaN/inf recovery, a stability fuzz, Glue, Width, every sample rate |
-| `SirenPluginTests` | 1.0.1: the Host readout (silent and routed sidechain, MIDI) and the timing of the quiet-sidechain and no-MIDI hints. Parameters and bindings, text round trips, buses, latency (Studio and Live), block sizes, mono, MIDI Notes and MIDI Chord, host bypass, state round trip (Chord Map and Latency included), all presets (applied, contained, audible, setup untouched), Mix Lock, click-free sound changes over every program, Ripple and A/B, morph, MIDI learn, Ripple, the vocal and beat players, editor layouts, themes, resize, clicking a voice light, product identity |
-| pluginval | Strictness 10, VST3 (Linux and Windows in CI) |
-| Steinberg VST3 validator | Windows CI |
-| clap-validator 0.4.1 | Windows CI |
+| `SirenTests` (DSP, no JUCE) | **Theory:** tables. **HarmonyBrain:** Key, Beat chord tones, passing notes, MIDI Notes, Fixed, octaves, no unisons. **ChordListener:** six-chord progressions clean, with drums and noise, at +35 and -25 cents, under a melody, silence hold and release, the key estimate. **Chord Map:** votes, lookup, persistence. **Voices:** harmony pitch within cents, Tightness, formant preservation and Formant, MIDI Notes, the Siren voice, the Veil tail, doubles. **Beat Link (1.1.0):** exact samples and the mono rule, channels, one sender per channel, sender timeout and takeover, release, sample-rate mismatch, listener counts, uneven block sizes in either order, ten trips round the ring, a second process, a linked beat driving the engine bit for bit like a routed one. **Engine:** latency and dry alignment, bypass, Beat mode end to end, Beat mode with a connected but silent sidechain (1.0.1: identical to Key Auto, correct diatonic harmony), the Chord Map removing the detection lag, the fade-to-dry sound change, bit-exact output at any block size, NaN/inf recovery, a stability fuzz, Glue, Width, every sample rate |
+| `SirenPluginTests` | 1.1.0: Siren Link (pass-through bit for bit at any block size, zero latency, no parameters, buses, state, the busy channel, Off freeing the channel, its screen and channel buttons) and Siren hearing it (the Serato case with a silent sidechain, the Chord Map learning from it, removal, priority with a routed sidechain and the 1 s hand-over, channels and Off, session save and 1.0.x sessions, presets leaving the channel alone, linked == routed through the whole plug-in). 1.0.1: the Host readout (silent and routed sidechain, MIDI) and the timing of the quiet-sidechain and no-MIDI hints. Parameters and bindings, text round trips, buses, latency (Studio and Live), block sizes, mono, MIDI Notes and MIDI Chord, host bypass, state round trip (Chord Map and Latency included), all presets (applied, contained, audible, setup untouched), Mix Lock, click-free sound changes over every program, Ripple and A/B, morph, MIDI learn, Ripple, the vocal and beat players, editor layouts, themes, resize, clicking a voice light, product identity |
+| pluginval | Strictness 10, Siren and Siren Link VST3 (Linux and Windows in CI) |
+| Steinberg VST3 validator | Siren and Siren Link, Windows CI |
+| clap-validator 0.4.1 | Siren and Siren Link, Windows CI |
 
 CI (`.github/workflows/build.yml`) builds and tests on Linux and Windows, builds the Inno Setup installer, and runs the self-tagging release job on `main`.
 
@@ -121,6 +124,8 @@ Source/State/      SoundChangeGate, StateGuard, MidiLearn, state schema
 Source/Presets/    factory library and preset manager
 Source/UI/         theme, controls, header, Siren Song display, chord ribbon, Chord Map lane
 Source/Audition/   standalone vocal and beat players
+Source/Link/       Beat Link: the shared-memory ring between Siren Link and Siren (JUCE-free)
+Source/LinkPlugin/ Siren Link: the processor and its screen
 Tests/             DSP and plugin test programs, pluginval wrapper tests
 installer/         Inno Setup script
 docs/              user guide and design document (.md, .txt, .pdf)

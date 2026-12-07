@@ -7,13 +7,21 @@
 // (fade to dry: no click), Mix Lock, A/B compare and morph, MIDI learn, Ripple
 // with locks, the standalone vocal and beat players, and the editor: both
 // layouts, both themes, resize, and clicking a voice light on the Siren Song.
+// 1.1.0: Siren Link (pass-through, zero latency, state, its screen, a second Link on
+// the same channel) and Siren hearing it (the Serato case, priority with a routed
+// sidechain, channels, session data, linked == routed bit for bit).
 //
 // Run: SirenPluginTests             -> exits non-zero on any failure.
 //      SIREN_SNAPSHOT_DIR=/path SirenPluginTests
 //                                     -> also writes editor screenshots there.
+//      SIREN_DUMP=/path [SIREN_DUMP_VIA_LINK=1] SirenPluginTests
+//                                     -> renders every preset (the beat routed, or sent
+//                                        through Siren Link) for bit-exact comparisons.
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "LinkPlugin/LinkEditor.h"
+#include "LinkPlugin/LinkProcessor.h"
 #include "Params/ParameterIDs.h"
 #include "Params/ParameterLayout.h"
 #include "UI/Telemetry.h"
@@ -22,6 +30,10 @@
 #include <cstdio>
 #include <functional>
 #include <cstdlib>
+
+#if ! defined(_WIN32)
+  #include <unistd.h>
+#endif
 
 namespace
 {
@@ -903,17 +915,345 @@ void testHostReportAndHints()
     }
 }
 
+// --- 1.1.0 Beat Link -----------------------------------------------------------------------------
+/** A beat (C then Am, a kick) at time `sec`: chords Siren can follow. */
+float linkBeatSample (double sec)
+{
+    const bool am = std::fmod (sec, 8.0) >= 4.0;
+    const int root = am ? 9 : 0, third = am ? 3 : 4;
+    float y = 0.0f;
+    for (int k : { 0, third, 7 })
+    {
+        const double f = 440.0 * std::pow (2.0, (60 + root + k - 69) / 12.0);
+        for (int h = 1; h <= 4; ++h) y += (float) (0.05 / h * std::sin (2.0 * juce::MathConstants<double>::pi * f * h * sec));
+    }
+    const double fb = 440.0 * std::pow (2.0, (36 + root - 69) / 12.0);
+    y += (float) (0.15 * std::sin (2.0 * juce::MathConstants<double>::pi * fb * sec));
+    const double ph = std::fmod (sec, 0.5);
+    if (ph < 0.08) y += (float) (0.5 * std::exp (-ph * 40.0) * std::sin (2.0 * juce::MathConstants<double>::pi * 55.0 * ph));
+    return y;
+}
+
+/** One session: Siren Link on the beat, Siren on the vocal (and optionally the beat on Siren's
+    own sidechain too). Runs `seconds`; the beat's track is processed first, as hosts often do. */
+struct LinkSession
+{
+    SirenLinkProcessor link;
+    SirenProcessor siren;
+    DumpHead head;
+    Vowel vowel;
+    double t = 0.0;
+    bool linkRunning = true;
+
+    explicit LinkSession (bool sidechainBus)
+    {
+        siren.setBusesLayout (layout (juce::AudioChannelSet::stereo(), sidechainBus ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::disabled()));
+        siren.prepareToPlay (48000.0, 512);
+        link.prepareToPlay (48000.0, 512);
+        siren.setPlayHead (&head);
+        vowel.midi = 64.0;   // E4: a third up is G over C, A over Am
+    }
+    ~LinkSession() { siren.setPlayHead (nullptr); }
+
+    /** `sideBeat`: the beat also on Siren's sidechain (0 = silent sidechain, Serato style). */
+    void run (double seconds, float sideBeat)
+    {
+        const int blocks = (int) (seconds * 48000.0 / 512.0);
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::AudioBuffer<float> beat (2, 512), voc (juce::jmax (2, siren.getTotalNumInputChannels()), 512);
+            voc.clear();
+            for (int s = 0; s < 512; ++s)
+            {
+                const float x = linkBeatSample (t + s / 48000.0);
+                beat.setSample (0, s, x); beat.setSample (1, s, x);
+                const float v = vowel.next();
+                voc.setSample (0, s, v); voc.setSample (1, s, v);
+                if (voc.getNumChannels() >= 4) { voc.setSample (2, s, sideBeat * x); voc.setSample (3, s, sideBeat * x); }
+            }
+            juce::MidiBuffer midi;
+            if (linkRunning) link.processBlock (beat, midi);
+            siren.processBlock (voc, midi);
+            head.ppq += 512 * head.bpm / 60.0 / 48000.0;
+            t += 512 / 48000.0;
+        }
+    }
+};
+
+void testSirenLinkPlugin()
+{
+    section ("Siren Link: pass-through, zero latency, state, its screen, one sender per channel (1.1.0)");
+    SirenLinkProcessor link;
+    CHECK (link.getName() == "Siren Link", "name");
+    CHECK (! link.acceptsMidi() && ! link.producesMidi(), "no MIDI");
+    CHECK (link.getParameters().size() == 1 && link.getParameters()[0]->getName (32) == "Link Channel",
+           "one parameter: Link Channel");
+    auto oneBus = [] (juce::AudioChannelSet set)   // Siren Link has no sidechain bus
+    {
+        juce::AudioProcessor::BusesLayout l;
+        l.inputBuses.add (set);
+        l.outputBuses.add (set);
+        return l;
+    };
+    CHECK (link.setBusesLayout (oneBus (juce::AudioChannelSet::mono())), "mono in/out supported");
+    CHECK (! link.setBusesLayout (oneBus (juce::AudioChannelSet::create5point1())), "surround refused");
+    CHECK (link.setBusesLayout (oneBus (juce::AudioChannelSet::stereo())), "stereo in/out supported");
+    link.prepareToPlay (48000.0, 512);
+    CHECK (link.getLatencySamples() == 0, "zero latency");
+
+    // The beat passes through bit for bit, at any block size.
+    juce::Random rng (5);
+    bool exact = true;
+    for (int n : { 512, 97, 1024, 1, 441 })
+    {
+        juce::AudioBuffer<float> buf (2, n), ref (2, n);
+        for (int c = 0; c < 2; ++c) for (int s = 0; s < n; ++s) buf.setSample (c, s, rng.nextFloat() * 2.0f - 1.0f);
+        ref.makeCopyOf (buf);
+        juce::MidiBuffer midi;
+        link.processBlock (buf, midi);
+        for (int c = 0; c < 2; ++c) for (int s = 0; s < n; ++s) exact = exact && buf.getSample (c, s) == ref.getSample (c, s);
+    }
+    CHECK (exact, "audio passes through untouched");
+    CHECK ((siren::link::Sender::Status) link.status.state.load() == siren::link::Sender::Status::Sending, "sending on channel 1");
+
+    // State: the channel.
+    link.setChannel (3);
+    juce::MemoryBlock mb;
+    link.getStateInformation (mb);
+    SirenLinkProcessor other;
+    other.setStateInformation (mb.getData(), (int) mb.getSize());
+    CHECK (other.getChannel() == 3, "channel saved and restored");
+    link.setChannel (0);
+    link.getStateInformation (mb);
+    other.setStateInformation (mb.getData(), (int) mb.getSize());
+    CHECK (other.getChannel() == 0, "Off saved and restored (%d)", other.getChannel());
+    link.setChannel (9);
+    CHECK (link.getChannel() == 4, "channel clamped to Off..4");
+    link.setChannel (1);
+    CHECK (link.getChannel() == 1 && link.getParameters()[0]->getCurrentValueAsText() == "1", "the parameter shows the channel");
+
+    // A second Siren Link on the same channel is refused (two beats would mix into nonsense).
+    other.setChannel (1);
+    other.prepareToPlay (48000.0, 512);
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        link.processBlock (buf, midi);
+        other.processBlock (buf, midi);
+    }
+    CHECK ((siren::link::Sender::Status) other.status.state.load() == siren::link::Sender::Status::Busy, "second sender on channel 1 is busy");
+
+    // Off: the first stops sharing (a deck going out of a transition) and the second takes over at once.
+    link.setChannel (0);
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        link.processBlock (buf, midi);
+        other.processBlock (buf, midi);
+    }
+    CHECK ((siren::link::Sender::Status) link.status.state.load() == siren::link::Sender::Status::Off, "Off: not sending");
+    CHECK ((siren::link::Sender::Status) other.status.state.load() == siren::link::Sender::Status::Sending, "Off frees the channel at once");
+    {
+        SirenLinkEditor offEd (link);
+        CHECK (offEd.statusLine().startsWith ("Off"), "Off screen: %s", offEd.statusLine().toRawUTF8());
+    }
+    link.setChannel (1);
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        other.processBlock (buf, midi);
+        link.processBlock (buf, midi);
+    }
+    other.setChannel (0);
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        other.processBlock (buf, midi);
+        link.processBlock (buf, midi);
+    }
+    CHECK ((siren::link::Sender::Status) link.status.state.load() == siren::link::Sender::Status::Sending, "back on channel 1 once the other is Off");
+    other.setChannel (1);
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        link.processBlock (buf, midi);
+        other.processBlock (buf, midi);   // link holds channel 1, so this one is busy again
+    }
+
+    // Its screen.
+    {
+        SirenLinkEditor ed (link);
+        CHECK (ed.statusLine().contains ("Sending the beat on Link 1"), "screen: %s", ed.statusLine().toRawUTF8());
+        CHECK (ed.listenersLine().contains ("No Siren listening"), "screen: %s", ed.listenersLine().toRawUTF8());
+        SirenLinkEditor ed2 (other);
+        CHECK (ed2.statusLine().contains ("used by another Siren Link"), "busy screen: %s", ed2.statusLine().toRawUTF8());
+        ed.channelButton (2).triggerClick();
+        pumpMessages (30);
+        CHECK (link.getChannel() == 2, "clicking a channel button switches the channel");
+        for (float scale : { 0.75f, 2.0f })
+        {
+            ed.setSize ((int) (SirenLinkEditor::kCanvasW * scale), (int) (SirenLinkEditor::kCanvasH * scale));
+            const auto img = ed.createComponentSnapshot (ed.getLocalBounds());
+            CHECK (img.isValid(), "paints at %.0f%%", scale * 100.0);
+        }
+        const auto snapDir = juce::SystemStats::getEnvironmentVariable ("SIREN_SNAPSHOT_DIR", {});
+        if (snapDir.isNotEmpty())
+        {
+            link.setChannel (1);
+            ed.setSize (SirenLinkEditor::kCanvasW, SirenLinkEditor::kCanvasH);
+            pumpMessages (100);
+            const auto out = juce::File (snapDir).getChildFile ("siren_link.png");
+            out.deleteFile();
+            juce::FileOutputStream os (out);
+            juce::PNGImageFormat().writeImageToStream (ed.createComponentSnapshot (ed.getLocalBounds()), os);
+        }
+    }
+}
+
+void testSirenHearsLink()
+{
+    section ("Siren hears Siren Link: the Serato case, priority, channels, session data (1.1.0)");
+    using S = siren::link::Reader::Status;
+
+    // Serato Studio: the sidechain bus is there but silent. Siren Link carries the beat.
+    {
+        LinkSession ses (true);
+        ses.run (7.0, 0.0f);
+        auto& v = ses.siren.getVisualState();
+        CHECK (v.linkInUse.load() && v.linkStatus.load() == (int) S::Live, "Siren follows Siren Link");
+        CHECK (v.chordSource.load() == (int) siren::ChordSource::Beat || v.chordSource.load() == (int) siren::ChordSource::Map,
+               "the harmony comes from the beat (source %d)", v.chordSource.load());
+        CHECK (v.chord.load() == siren::chordId (9, 1), "the chord in use is the beat's (Am at 7 s: %s)", siren::chordName (v.chord.load()).c_str());
+        CHECK (ses.siren.getEngine().getChordMap().filledSlots() > 20, "the Chord Map learns from the linked beat");
+        CHECK (ses.link.status.listeners.load() == 1, "Siren Link counts one Siren (%d)", ses.link.status.listeners.load());
+        CHECK (ses.siren.hostReport().contains ("Siren Link connected") && ses.siren.hostReport().contains ("Siren follows it"),
+               "the Host readout says so:\n%s", ses.siren.hostReport().toRawUTF8());
+
+        // Siren Link removed (the host releases it): Siren falls back exactly as 1.0.1 did.
+        // (A crashed Siren Link times out after 250 ms of wall-clock time: DSP tests.)
+        ses.linkRunning = false;
+        ses.link.releaseResources();
+        ses.run (0.5, 0.0f);
+        CHECK (! v.linkInUse.load() && v.linkStatus.load() == (int) S::NoSender, "no Siren Link: back to the vocal's key path");
+    }
+
+    // FL Studio: a routed sidechain that carries the beat stays in charge; Siren Link stands by.
+    {
+        LinkSession ses (true);
+        ses.run (3.0, 1.0f);
+        auto& v = ses.siren.getVisualState();
+        CHECK (! v.linkInUse.load() && v.linkStatus.load() == (int) S::Live, "the routed sidechain wins (Link standing by)");
+        CHECK (ses.siren.hostReport().contains ("standing by"), "the Host readout says standing by");
+        ses.run (0.5, 0.0f);
+        CHECK (! v.linkInUse.load(), "a short quiet sidechain (a breakdown) keeps charge");
+        ses.run (1.0, 0.0f);
+        CHECK (v.linkInUse.load(), "after 1 s of quiet sidechain, Siren Link takes over");
+        ses.run (0.1, 1.0f);
+        CHECK (! v.linkInUse.load(), "the sidechain takes charge again the moment it sounds");
+    }
+
+    // Channels: Siren on 2 hears nothing from Link 1; Off ignores Link.
+    {
+        LinkSession ses (false);
+        ses.siren.setLinkChannel (2);
+        ses.run (1.0, 0.0f);
+        CHECK (! ses.siren.getVisualState().linkInUse.load() && ses.siren.getVisualState().linkStatus.load() == (int) S::NoSender, "Link 2 hears nothing from Link 1");
+        ses.link.setChannel (2);
+        ses.run (0.5, 0.0f);
+        CHECK (ses.siren.getVisualState().linkInUse.load(), "both on Link 2: connected");
+        ses.siren.setLinkChannel (0);
+        ses.run (0.5, 0.0f);
+        CHECK (! ses.siren.getVisualState().linkInUse.load() && ses.siren.getVisualState().linkStatus.load() == (int) S::Off, "Off ignores Siren Link");
+        CHECK (ses.siren.hostReport().contains ("Beat Link: off"), "readout: off");
+    }
+
+    // Session data: saved with the session, 1.0.x sessions get channel 1, presets never touch it.
+    {
+        SirenProcessor p;
+        CHECK (p.getLinkChannel() == 1, "default channel 1");
+        p.setLinkChannel (3);
+        juce::MemoryBlock mb;
+        p.getStateInformation (mb);
+        SirenProcessor q;
+        q.setStateInformation (mb.getData(), (int) mb.getSize());
+        pumpMessages (30);
+        CHECK (q.getLinkChannel() == 3, "channel restored from the session");
+        auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        xml->removeAttribute ("linkChannel");   // what a 1.0.x session looks like
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        q.setStateInformation (old.getData(), (int) old.getSize());
+        pumpMessages (30);
+        CHECK (q.getLinkChannel() == 1, "a 1.0.x session listens on channel 1");
+        q.setLinkChannel (4);
+        q.loadFactoryPreset (3);
+        pumpMessages (60);
+        CHECK (q.getLinkChannel() == 4, "presets leave the channel alone");
+    }
+
+    // Linked == routed, bit for bit, through the whole plug-in.
+    {
+        SirenLinkProcessor link;
+        SirenProcessor routed, linked;
+        routed.setBusesLayout (layout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo()));
+        linked.setBusesLayout (layout (juce::AudioChannelSet::stereo()));
+        for (auto* p : { &routed, &linked }) p->prepareToPlay (48000.0, 512);
+        link.prepareToPlay (48000.0, 512);
+        DumpHead h1, h2;
+        routed.setPlayHead (&h1);
+        linked.setPlayHead (&h2);
+        Vowel v1, v2;
+        v1.midi = v2.midi = 64.0;
+        float maxDiff = 0.0f;
+        double t = 0.0;
+        for (int b = 0; b < 600; ++b)
+        {
+            juce::AudioBuffer<float> a (4, 512), beat (2, 512), c (2, 512);
+            for (int s = 0; s < 512; ++s)
+            {
+                const float x = linkBeatSample (t + s / 48000.0), y = 0.7f * linkBeatSample (t + 0.001 + s / 48000.0);
+                const float va = v1.next(), vb = v2.next();
+                a.setSample (0, s, va); a.setSample (1, s, va); a.setSample (2, s, x); a.setSample (3, s, y);
+                beat.setSample (0, s, x); beat.setSample (1, s, y);
+                c.setSample (0, s, vb); c.setSample (1, s, vb);
+            }
+            juce::MidiBuffer midi;
+            routed.processBlock (a, midi);
+            link.processBlock (beat, midi);
+            linked.processBlock (c, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 512; ++s) maxDiff = std::max (maxDiff, std::abs (a.getSample (ch, s) - c.getSample (ch, s)));
+            h1.ppq += 512 * h1.bpm / 60.0 / 48000.0;
+            h2.ppq = h1.ppq;
+            t += 512 / 48000.0;
+        }
+        CHECK (maxDiff == 0.0f, "Siren with the beat via Siren Link == Siren with it routed (max diff %g)", (double) maxDiff);
+        routed.setPlayHead (nullptr);
+        linked.setPlayHead (nullptr);
+    }
+}
+
 void dumpPresets (const juce::File& folder)
 {
     folder.createDirectory();
     const auto& all = siren::factoryPresets();
     const int blockSizes[] = { 512, 384, 1024, 97, 256, 441, 128, 700 };
     int followedBeat = 0;
+    // 1.1.0: SIREN_DUMP_VIA_LINK sends the beat through Siren Link instead of the sidechain
+    // (Siren's sidechain bus disabled, as in Serato Studio). It must render exactly as routed.
+    const bool viaLink = std::getenv ("SIREN_DUMP_VIA_LINK") != nullptr;
     for (int i = 0; i < (int) all.size(); ++i)
     {
         auto p = std::make_unique<SirenProcessor>();
-        p->setBusesLayout (layout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo()));
+        p->setBusesLayout (layout (juce::AudioChannelSet::stereo(), viaLink ? juce::AudioChannelSet::disabled() : juce::AudioChannelSet::stereo()));
         p->prepareToPlay (48000.0, 1024);
+        SirenLinkProcessor link;
+        link.prepareToPlay (48000.0, 1024);
         DumpHead head;
         p->setPlayHead (&head);
         p->loadFactoryPreset (i);
@@ -952,7 +1292,17 @@ void dumpPresets (const juce::File& folder)
                 buf.setSample (2, s, beat); buf.setSample (3, s, beat);
             }
             juce::MidiBuffer midi;
-            p->processBlock (buf, midi);
+            if (viaLink)
+            {
+                juce::AudioBuffer<float> beat (2, n);
+                beat.copyFrom (0, 0, buf, 2, 0, n);
+                beat.copyFrom (1, 0, buf, 3, 0, n);
+                link.processBlock (beat, midi);   // the beat's track first, then the vocal's
+                juce::AudioBuffer<float> vocal (buf.getArrayOfWritePointers(), 2, n);
+                p->processBlock (vocal, midi);
+            }
+            else
+                p->processBlock (buf, midi);
             head.ppq += n * head.bpm / 60.0 / 48000.0;
             out.write (buf.getReadPointer (0), (size_t) n * sizeof (float));
             out.write (buf.getReadPointer (1), (size_t) n * sizeof (float));
@@ -968,6 +1318,17 @@ void dumpPresets (const juce::File& folder)
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
+
+    // 1.1.0: a private Beat Link region for this run (never a real Siren Link's).
+#if defined(_WIN32)
+    const auto region = "Local\\SirenPluginTests-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64());
+    _putenv_s ("SIREN_LINK_REGION", region.toRawUTF8());
+#else
+    const auto region = "/siren-plugintests-" + juce::String ((int) getpid());
+    setenv ("SIREN_LINK_REGION", region.toRawUTF8(), 1);
+#endif
+    struct Cleanup { juce::String name; ~Cleanup() { siren::link::Mapping::unlink (name.toStdString()); } } cleanup { region };
+
     if (const char* dir = std::getenv ("SIREN_DUMP")) { dumpPresets (juce::File (dir)); return 0; }
 
     // SIREN_ONLY=sound runs only the sound-change test (debugging).
@@ -995,6 +1356,8 @@ int main()
     testEditor();
     testIdentity();
     testHostReportAndHints();
+    testSirenLinkPlugin();
+    testSirenHearsLink();
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

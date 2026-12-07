@@ -8,8 +8,12 @@
 // alignment, bypass, Beat mode end to end, the Chord Map removing the detection lag,
 // the fade-to-dry sound change, block-size independence, non-finite input, a stability
 // fuzz with the Heat Shield off, Glue and Width) and every sample rate.
+// 1.1.0 Beat Link: the shared-memory link (exact samples, the mono rule, channels,
+// ownership, timeouts, rates, listener counts, jitter and wrap-around, a second
+// process), and a linked beat driving the engine exactly like a routed one.
 
 #include "DSP/SirenEngine.h"
+#include "Link/BeatLink.h"
 
 #include <algorithm>
 #include <array>
@@ -21,6 +25,11 @@
 #include <memory>
 #include <random>
 #include <vector>
+
+#if ! defined(_WIN32)
+  #include <sys/wait.h>
+  #include <unistd.h>
+#endif
 
 using namespace siren;
 
@@ -885,6 +894,246 @@ void testSampleRates()
         CHECK (e->getNonFiniteCount() == 0, "%.0f Hz: finite", sr);
     }
 }
+
+// ------------------------------------------------------------------------------------ Beat Link (1.1.0)
+/** A private region per test run, so tests never meet a real Siren Link (or each other). */
+std::string testRegionName (const char* tag)
+{
+#if defined(_WIN32)
+    return std::string ("Local\\SirenLinkTest-") + tag + "-" + std::to_string (link::makeInstanceId());
+#else
+    return std::string ("/siren-link-test-") + tag + "-" + std::to_string ((long) getpid());
+#endif
+}
+
+struct TestRegion
+{
+    std::string name;
+    explicit TestRegion (const char* tag) : name (testRegionName (tag)) { link::Mapping::unlink (name); }
+    ~TestRegion() { link::Mapping::unlink (name); }
+};
+
+void testLinkBasics()
+{
+    section ("Beat Link: exact samples, the mono rule, channels, ownership, timeouts, rates");
+    using namespace siren::link;
+    TestRegion tr ("basics");
+    Mapping ms, mr;
+    CHECK (ms.open (tr.name) && mr.open (tr.name), "the shared region maps twice (sender and reader views)");
+
+    Sender snd (ms);
+    Reader rd (mr);
+    snd.prepare (48000.0);
+    rd.prepare (48000.0);
+    std::uint64_t now = 1'000'000'000'000ull;
+    std::vector<float> out (512, 9.0f);
+
+    Mapping closed;
+    Reader none (closed);
+    CHECK (none.read (out.data(), 512, now) == Reader::Status::Unavailable, "no mapping: Unavailable");
+    CHECK (rd.read (out.data(), 512, now) == Reader::Status::NoSender, "no Siren Link yet: NoSender");
+    rd.setChannel (0);
+    CHECK (rd.read (out.data(), 512, now) == Reader::Status::Off, "channel 0: Off");
+    rd.setChannel (1);
+
+    // Exact samples and the engine's mono rule, block after block.
+    std::mt19937 rng (3);
+    std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+    bool exact = true, mono = true;
+    for (int b = 0; b < 40; ++b)
+    {
+        std::vector<float> l (512), r (512);
+        for (int i = 0; i < 512; ++i) { l[(size_t) i] = u (rng); r[(size_t) i] = u (rng); }
+        CHECK (snd.write (l.data(), r.data(), 512, now) == Sender::Status::Sending, "sending");
+        CHECK (rd.read (out.data(), 512, now) == Reader::Status::Live, "live");
+        for (int i = 0; i < 512; ++i) exact = exact && out[(size_t) i] == 0.5f * (l[(size_t) i] + r[(size_t) i]);
+        CHECK (snd.write (l.data(), nullptr, 512, now) == Sender::Status::Sending, "sending mono");
+        rd.read (out.data(), 512, now);
+        for (int i = 0; i < 512; ++i) mono = mono && out[(size_t) i] == 0.5f * (l[(size_t) i] + l[(size_t) i]);
+        now += 10'000'000;
+    }
+    CHECK (exact, "every sample arrives exactly as 0.5 * (L + R)");
+    CHECK (mono, "mono senders send L (the engine's sidechain mono rule)");
+    CHECK (snd.listeners (now) == 1, "one Siren listening (%d)", snd.listeners (now));
+
+    // Channels are separate.
+    Reader rd2 (mr);
+    rd2.prepare (48000.0);
+    rd2.setChannel (2);
+    CHECK (rd2.read (out.data(), 512, now) == Reader::Status::NoSender, "nothing on channel 2");
+
+    // A second Siren Link on the same channel is refused while the first is live.
+    Sender snd2 (ms);
+    snd2.prepare (48000.0);
+    std::vector<float> z (512, 0.25f);
+    CHECK (snd2.write (z.data(), z.data(), 512, now) == Sender::Status::Busy, "channel 1 is busy");
+    snd2.setChannel (2);
+    CHECK (snd2.write (z.data(), z.data(), 512, now) == Sender::Status::Sending, "channel 2 is free");
+    CHECK (rd2.read (out.data(), 512, now) == Reader::Status::Live && out[511] == 0.25f, "reader on 2 hears sender 2 only");
+    CHECK (rd.read (out.data(), 512, now) == Reader::Status::Live && out[511] != 0.25f, "reader on 1 does not hear sender 2");
+
+    // Timeouts: a silent sender stops counting after 250 ms; its channel frees after 1 s.
+    CHECK (rd.read (out.data(), 512, now + 300'000'000) == Reader::Status::NoSender, "250 ms without a write: NoSender");
+    snd2.setChannel (1);
+    CHECK (snd2.write (z.data(), z.data(), 512, now + 500'000'000) == Sender::Status::Busy, "a just-silent owner keeps the channel");
+    CHECK (snd2.write (z.data(), z.data(), 512, now + 1'200'000'000) == Sender::Status::Sending, "after 1 s another Siren Link takes over");
+    CHECK (snd.write (z.data(), z.data(), 512, now + 1'201'000'000) == Sender::Status::Busy, "the old owner is now refused");
+    snd2.release();
+    CHECK (snd.write (z.data(), z.data(), 512, now + 1'202'000'000) == Sender::Status::Sending, "release frees the channel at once");
+    now += 1'202'000'000;
+
+    // Rates must match (one host runs one rate; a mismatch would mean another session).
+    Reader rd44 (mr);
+    rd44.prepare (44100.0);
+    CHECK (rd44.read (out.data(), 512, now) == Reader::Status::RateMismatch, "a reader at another rate does not listen");
+    CHECK (rd.senderRate() == 48000u, "sender rate is published (%u)", rd.senderRate());
+
+    // Listener counts age out.
+    CHECK (snd.listeners (now) >= 1, "listeners counted");
+    CHECK (snd.listeners (now + 2'000'000'000) == 0, "listeners age out after a second");
+}
+
+void testLinkJitterAndWrap()
+{
+    section ("Beat Link: uneven block sizes and order, wrap-around, bounded backlog");
+    using namespace siren::link;
+    TestRegion tr ("jitter");
+    Mapping m;
+    CHECK (m.open (tr.name), "mapped");
+    Sender snd (m);
+    Reader rd (m);
+    snd.prepare (48000.0);
+    rd.prepare (48000.0);
+
+    // The sender counts 1, 2, 3, ... (exact in float up to 2^24); the reader must deliver an
+    // ordered stream: no sample twice, none backwards, few gaps, never a big delay.
+    std::mt19937 rng (11);
+    std::uniform_int_distribution<int> coin (0, 1);
+    float next = 1.0f, lastSeen = 0.0f;
+    std::uint64_t now = 5'000'000'000ull, sent = 0, delivered = 0, gaps = 0;
+    bool ordered = true, bounded = true;
+    std::vector<float> blk (441), out (512);
+    const int rounds = 3000;   // > 1.3 M samples: wraps the 131072-sample ring 10 times
+    for (int k = 0; k < rounds; ++k)
+    {
+        // Two different block sizes (441 vs 512) in a random order each round, like two tracks
+        // that a host processes in whichever order it likes.
+        auto send = [&] { for (auto& v : blk) v = next++; snd.write (blk.data(), nullptr, 441, now); sent += 441; };
+        auto recv = [&]
+        {
+            if (rd.read (out.data(), 512, now) != Reader::Status::Live) return;
+            for (float v : out)
+            {
+                if (v == 0.0f) { ++gaps; continue; }
+                ordered = ordered && v > lastSeen;
+                lastSeen = v;
+                ++delivered;
+            }
+            bounded = bounded && (double) next - (double) lastSeen < 512 + 2048 + 512;
+        };
+        if (coin (rng) != 0) { send(); recv(); } else { recv(); send(); }
+        // The reader runs a little faster on average (512 vs 441): it must not stall or repeat.
+        now += 9'187'500;   // 441 samples at 48 kHz
+    }
+    CHECK (ordered, "the stream is in order (no repeats, nothing backwards)");
+    CHECK (bounded, "the reader never falls more than one backlog behind");
+    CHECK (sent - delivered < 2048, "nearly every sample arrives (%llu of %llu)", (unsigned long long) delivered, (unsigned long long) sent);
+    CHECK (rd.read (out.data(), 512, now) == Reader::Status::Live, "still live after 10 trips round the ring");
+    (void) gaps;
+}
+
+#if ! defined(_WIN32)
+void testLinkAcrossProcesses()
+{
+    section ("Beat Link: a second process (bridged or sandboxed plug-ins)");
+    using namespace siren::link;
+    TestRegion tr ("process");
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        // Child: a Siren Link sending 0.125 for ~1.5 s.
+        Mapping m;
+        if (! m.open (tr.name)) _exit (2);
+        Sender snd (m);
+        snd.prepare (48000.0);
+        std::vector<float> v (480, 0.125f);
+        for (int i = 0; i < 150; ++i) { snd.write (v.data(), nullptr, 480); usleep (10000); }
+        _exit (0);
+    }
+    Mapping m;
+    CHECK (m.open (tr.name), "parent mapped");
+    Reader rd (m);
+    rd.prepare (48000.0);
+    std::vector<float> out (480);
+    bool heard = false;
+    for (int i = 0; i < 300 && ! heard; ++i)
+    {
+        if (rd.read (out.data(), 480) == Reader::Status::Live && out[479] == 0.125f) heard = true;
+        usleep (5000);
+    }
+    CHECK (heard, "the parent hears the child's beat");
+    int status = 0;
+    waitpid (pid, &status, 0);
+    CHECK (WIFEXITED (status) && WEXITSTATUS (status) == 0, "the child sent without errors");
+    // The child exits without releasing the channel (like a crash): it times out after 250 ms.
+    usleep (300000);
+    CHECK (rd.read (out.data(), 480) == Reader::Status::NoSender, "a vanished sender times out (no stale beat)");
+}
+#endif
+
+void testLinkDrivesEngine()
+{
+    section ("Beat Link: a linked beat drives Beat mode and the Chord Map exactly like a routed one");
+    using namespace siren::link;
+    TestRegion tr ("engine");
+    Mapping ms, mr;
+    CHECK (ms.open (tr.name) && mr.open (tr.name), "mapped");
+    Sender snd (ms);
+    Reader rd (mr);
+    snd.prepare (kSr);
+    rd.prepare (kSr);
+
+    auto p = oneVoice (Iv3Up);
+    p.follow = Follow::Beat;
+    auto routed = engineFor (p), linked = engineFor (p);
+    Beat b1, b2;
+    b1.chords = b2.chords = { { 0.0, 0, { 0, 4, 7 } }, { 2.0, 9, { 0, 3, 7 } } };
+    b1.drums = b2.drums = true;
+    Singer s1 ([] (double) { return 64.0; }), s2 ([] (double) { return 64.0; });
+    TransportInfo t; t.bpm = 120.0; t.isPlaying = true; t.hasPpq = true;
+
+    const int block = 512, n = (int) (4.0 * kSr) / block * block;
+    std::vector<float> ra (n), la (n);
+    std::vector<float> vl (block), vr (block), wl (block), wr (block), sl (block), sr (block), beatL (block), beatR (block), linkBeat (block);
+    std::uint64_t now = 9'000'000'000ull;
+    float maxDiff = 0.0f;
+    for (int i = 0; i < n; i += block)
+    {
+        for (int k = 0; k < block; ++k)
+        {
+            vl[(size_t) k] = vr[(size_t) k] = s1.next();
+            wl[(size_t) k] = wr[(size_t) k] = s2.next();
+            const float bl = b1.next();
+            beatL[(size_t) k] = bl;
+            beatR[(size_t) k] = 0.5f * bl;   // a stereo beat (L and R differ)
+            (void) b2.next();
+        }
+        // Routed: the beat on the sidechain. Linked: Siren Link sends it, Siren reads it.
+        routed->process (vl.data(), vr.data(), block, t, beatL.data(), beatR.data());
+        snd.write (beatL.data(), beatR.data(), block, now);
+        CHECK (rd.read (linkBeat.data(), block, now) == Reader::Status::Live, "live");
+        linked->process (wl.data(), wr.data(), block, t, linkBeat.data(), linkBeat.data());
+        for (int k = 0; k < block; ++k) maxDiff = std::max (maxDiff, std::abs (vl[(size_t) k] - wl[(size_t) k]));
+        for (int k = 0; k < block; ++k) la[(size_t) (i + k)] = 0.5f * (wl[(size_t) k] + wr[(size_t) k]);
+        t.ppqAtBlockStart += block * t.bpm / 60.0 / kSr;
+        now += (std::uint64_t) (1.0e9 * block / kSr);
+    }
+    CHECK (maxDiff == 0.0f, "linked output == routed output, bit for bit (max diff %g)", (double) maxDiff);
+    CHECK (linked->getChordSource() == ChordSource::Beat && linked->getChordInUse() == chordId (9, 1), "the linked beat's chord (Am) is in use");
+    CHECK (linked->getChordMap().filledSlots() > 20, "the Chord Map learned from the linked beat (%d slots)", linked->getChordMap().filledSlots());
+    const double h = pitchHz (la, (size_t) (3.4 * kSr), 4096);
+    CHECK (std::abs (centsBetween (h, 69)) < 15.0, "E over Am through the link: harmony A4 (%.1f Hz)", h);
+}
 } // namespace
 
 int main()
@@ -902,6 +1151,12 @@ int main()
     testBlockSizeIndependence();
     testRobustness();
     testSampleRates();
+    testLinkBasics();
+    testLinkJitterAndWrap();
+#if ! defined(_WIN32)
+    testLinkAcrossProcesses();
+#endif
+    testLinkDrivesEngine();
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

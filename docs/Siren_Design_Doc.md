@@ -162,3 +162,41 @@ Lodestone's PitchDetector and TD-PSOLA voice engine are ported in as the Siren c
 - Vocoder and lead pitch correction (use Lodestone)
 - macOS
 - Code signing (deferred family-wide)
+
+## 10. 1.1.0 "Beat Link"
+
+**Problem.** Siren's headline features (Beat mode and the Chord Map) need the beat. 1.0.1 confirmed that Serato Studio, the family's first test host, cannot feed a plug-in's sidechain, so there Siren could only follow the vocal's key.
+
+**Answer.** A companion plug-in, **Siren Link**, sits on the beat and shares it with every Siren in the session. There is no routing, and nothing about the sidechain changes.
+
+```
+beat track:  Siren Link --(pass-through, 0 latency)--> out
+                 |  0.5 * (L + R), the engine's own sidechain mono
+                 v
+   shared memory "Local\LowKeiSirenBeatLink.v1": 4 channels x
+   { owner id, heartbeat, write index, rate, peak, 8 reader heartbeats, 131072-sample ring }
+                 |
+vocal track: Siren --(Beat Link reader, paced to its own block)--> SirenEngine sidechain input
+```
+
+| Decision | Why |
+|---|---|
+| A separate plug-in, not a mode of Siren | It is loaded by name from the host's list, with no switch to find. It has zero latency (Siren reports 15 ms). It carries no voices and costs no CPU on the beat track. |
+| OS shared memory, not a static in the DLL | It works whether the host runs plug-ins in one process or in several (FL Studio's bridged mode, sandboxed hosts), and the two plug-ins are separate DLLs anyway. |
+| Full-rate mono audio, not chords | Siren runs its own listener, so Ear, tuning, lag compensation and the Chord Map all work exactly as with a routed beat. This was tested bit for bit: a linked beat and a routed beat give identical output for all 31 presets. |
+| Priority: routed sidechain with sound, then Link, then the key | FL Studio users who route the beat see no change. A sidechain keeps charge through 1 s of quiet (a breakdown), so short gaps never hand over. |
+| One sender per channel; a silent owner frees the channel after 1 s | Two beats mixed into one listener would read as nonsense chords. A removed or crashed Siren Link never blocks a channel for long. |
+| A sender stops counting after 250 ms without a write | Siren never follows a stale beat. |
+| The reader is paced: n samples per block, backlog capped at n + max(2048, 2n) | Hosts process tracks in any order and at different block sizes. Latency stays at about a block, and a late block leaves a short gap that the 341 ms analysis window does not notice. |
+| Lock-free `std::atomic_ref` on the mapped region; zero-filled memory is a valid empty state | It is real-time safe on both sides, and there is no initialisation race between processes. A layout change gets a new region name. |
+| In Siren the channel is a session setting (default 1), not a parameter | Presets must not move it, and Serato lists every parameter as automation. |
+| In Siren Link the channel (Off, 1 to 4) is its one parameter | Off frees the channel without removing the plug-in (a deck going out of a transition). A plug-in with no parameters trips a divide-by-zero bug in clap-validator 0.4.1. After a state load it asks the host to re-read its parameter values, as Siren does. |
+
+**Failure modes, flagged before the build.**
+- **Shared memory refused** (security software): Siren Link says so, and routing still works.
+- **Two sessions or hosts at once:** they share channels in the same Windows session. Use another channel. Two sessions at different sample rates are told apart: a reader at another rate does not listen and says so.
+- **The Chord Map in Serato** needs the host to report song position. The Host readout shows whether it does. Live chord-following works either way.
+- **Siren Link has no Easy/Pro views:** it has nothing to set beyond the channel. This is a deliberate exception to the family standard.
+
+**Out of scope for 1.1:** sending chords or keys from other plug-ins, network links between computers, and a Siren Link standalone app.
+

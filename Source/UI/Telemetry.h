@@ -40,6 +40,8 @@ struct Telemetry
     bool sideSignal = false, sideConnected = false;
     float sideQuietSeconds = 0.0f;            // 1.0.1: host playing, sidechain connected, no sound on it
     int   midiNotesSeen = 0;                  // 1.0.1: note-ons since load
+    int   linkChannel = 1, linkStatus = 0;    // 1.1.0 Beat Link (link::Reader::Status)
+    bool  linkInUse = false;                  // 1.1.0: the beat comes from Siren Link now
     float midiQuietSeconds = 0.0f;            // 1.0.1: host playing in a MIDI mode, no note has ever arrived
     double chordChangedAt = -10.0;            // animation: when the chord in use last changed
 
@@ -110,6 +112,9 @@ struct Telemetry
         tuningCents     = smooth (tuningCents, v.tuningCents.load (rl), 4.0f);
         sideSignal      = v.sideSignal.load (rl);
         sideConnected   = v.sideConnected.load (rl);
+        linkChannel     = v.linkChannel.load (rl);
+        linkStatus      = v.linkStatus.load (rl);
+        linkInUse       = v.linkInUse.load (rl);
 
         ppq      = v.ppq.load (rl);
         playing  = v.playing.load (rl);

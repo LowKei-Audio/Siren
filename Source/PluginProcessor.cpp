@@ -138,6 +138,10 @@ SirenProcessor::SirenProcessor()
 
     slots[0] = slots[1] = captureValues();
 
+    // Beat Link: map the shared region (a failure leaves Link unavailable, nothing else changes).
+    if (const char* region = std::getenv ("SIREN_LINK_REGION")) linkMap.open (region);
+    else linkMap.open();
+
     // After a host load: snap each parameter to its exact saved value (see PresetManager).
     stateGuard.onApplied = [this] { siren::PresetManager::syncParametersToState (apvts); };
     startTimerHz (30);
@@ -179,6 +183,8 @@ void SirenProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     audition.prepare (sampleRate);
     beatAudition.prepare (sampleRate);
     host.sampleRate.store (sampleRate);
+    linkReader.prepare (sampleRate);
+    sideQuietSamples = std::numeric_limits<juce::int64>::max() / 2;
     setLatencySamples (engine.getLatencySamples());
 }
 
@@ -306,9 +312,19 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         else beatL = beatR = nullptr;
     }
 
+    // The host's own sidechain (not the standalone's beat file): its peak decides whether it
+    // is in charge, and feeds the Host readout.
+    const bool hostSide = scL != nullptr && scL != beatL;
+    float hostSidePeak = 0.0f;
+    if (hostSide)
+        for (int i = 0; i < n; ++i) hostSidePeak = std::max (hostSidePeak, std::max (std::abs (scL[i]), std::abs (scR[i])));
+
+    // 1.1.0 Beat Link: Siren Link's beat when no beat file plays and the sidechain is not in charge.
+    if (beatL == nullptr) pullLinkedBeat (scL, scR, hostSide, hostSidePeak, n);
+
     const auto transport = readTransport();
     {
-        // Host readout (observation only): the host's own sidechain, not the standalone's beat file.
+        // Host readout (observation only).
         constexpr auto rl = std::memory_order_relaxed;
         host.bpm.store (transport.bpm, rl);
         host.hasBpm.store (transport.bpm > 0.0, rl);
@@ -317,14 +333,8 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         host.playing.store (transport.isPlaying, rl);
         host.block.store (n, rl);
         host.blocks.fetch_add (1, rl);
-        const bool hostSide = scL != nullptr && scL != beatL;
         host.sideBus.store (hostSide, rl);
-        if (hostSide)
-        {
-            float pk = 0.0f;
-            for (int i = 0; i < n; ++i) pk = std::max (pk, std::max (std::abs (scL[i]), std::abs (scR[i])));
-            if (pk > host.sidePeak.load (rl)) host.sidePeak.store (pk, rl);
-        }
+        if (hostSide && hostSidePeak > host.sidePeak.load (rl)) host.sidePeak.store (hostSidePeak, rl);
     }
     engine.process (l, r, n, transport, scL, scR);
 
@@ -332,6 +342,37 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         for (int i = 0; i < n; ++i) { l[i] += 0.8f * beatL[i]; r[i] += 0.8f * beatR[i]; }
     if (channels < 2)
         for (int i = 0; i < n; ++i) l[i] = 0.5f * (l[i] + r[i]);
+}
+
+void SirenProcessor::pullLinkedBeat (const float*& scL, const float*& scR, bool hostSide, float hostSidePeak, int n) noexcept
+{
+    using siren::link::Reader;
+    constexpr auto rl = std::memory_order_relaxed;
+    auto& v = engine.getVisualState();
+
+    const int wanted = linkChannelWanted.load (rl);
+    if (wanted != linkReader.getChannel()) linkReader.setChannel (wanted);
+
+    // A routed sidechain that carries sound stays in charge until it has been quiet for 1 s
+    // (FL Studio and the rest work exactly as before). A connected but never-sounding sidechain
+    // (Serato Studio) is never in charge.
+    if (hostSide && hostSidePeak > 1.0e-4f) sideQuietSamples = 0;
+    else sideQuietSamples += n;
+    const bool sidechainInCharge = hostSide && sideQuietSamples < (juce::int64) currentSampleRate;
+
+    Reader::Status status;
+    bool inUse = false;
+    if (sidechainInCharge)
+        status = linkReader.skip (n);   // stay current, so a hand-over is seamless
+    else
+    {
+        auto* buf = scratch.getWritePointer (3);
+        status = linkReader.read (buf, n);
+        if (status == Reader::Status::Live) { scL = scR = buf; inUse = true; }
+    }
+    v.linkChannel.store (wanted, rl);
+    v.linkStatus.store ((int) status, rl);
+    v.linkInUse.store (inUse, rl);
 }
 
 void SirenProcessor::timerCallback()
@@ -360,6 +401,7 @@ juce::String SirenProcessor::hostReport()
       << "Host says playing: " << (host.playing.load (rl) ? "yes" : "no") << "\n"
       << "MIDI received: " << host.midiNotes.load (rl) << " notes, " << host.midiCcs.load (rl) << " CCs\n"
       << "Sidechain: " << side << "\n"
+      << "Beat Link: " << linkReport() << "\n"
       << "Sample rate: " << juce::String (host.sampleRate.load (rl), 0) << " Hz, block " << host.block.load (rl) << " samples\n"
       << "Reported latency: " << getLatencySamples() << " samples\n"
       << "Follow: " << follows[juce::jlimit (0, 4, v.follow.load (rl))]
@@ -389,6 +431,38 @@ void SirenProcessor::setLiveLatency (bool live)
     // Studio 15 ms) plus the Heat Shield lookahead.
     const int voiceLatency = juce::jmax (16, (int) std::lround (currentSampleRate * (live ? 0.003 : 0.015)));
     setLatencySamples (voiceLatency + engine.getLatencySamples() - engine.getVoices().getLatency());
+}
+
+void SirenProcessor::setLinkChannel (int channel)
+{
+    channel = juce::jlimit (0, siren::link::kChannels, channel);
+    linkChannelWanted.store (channel);   // saved by writeSessionState (any thread may call this)
+}
+
+juce::String SirenProcessor::linkReport() const
+{
+    using S = siren::link::Reader::Status;
+    constexpr auto rl = std::memory_order_relaxed;
+    const auto& v = engine.getVisualState();
+    const int ch = linkChannelWanted.load (rl);
+    if (! linkMap.isOpen()) return "unavailable (the system refused the shared memory)";
+    if (ch == 0) return "off";
+    const juce::String on = "channel " + juce::String (ch) + ": ";
+    switch ((S) v.linkStatus.load (rl))
+    {
+        case S::Live:
+        {
+            const float pk = linkReader.senderPeak();
+            const juce::String level = pk > 1.0e-5f ? juce::String (juce::Decibels::gainToDecibels (pk), 1) + " dB" : juce::String ("silent");
+            return on + "Siren Link connected (" + level + "), "
+                   + (v.linkInUse.load (rl) ? "Siren follows it" : "standing by: the sidechain has the beat");
+        }
+        case S::RateMismatch: return on + "Siren Link runs at " + juce::String ((int) linkReader.senderRate()) + " Hz, not this rate";
+        case S::NoSender:     return on + "no Siren Link playing on this channel";
+        case S::Off:          return "off";
+        case S::Unavailable:  return "unavailable";
+    }
+    return on;
 }
 
 void SirenProcessor::clearChordMap()
@@ -526,6 +600,7 @@ void SirenProcessor::writeSessionState (juce::ValueTree& root) const
 {
     root.setProperty (siren::state::kMixLock, isMixLocked(), nullptr);
     root.setProperty (siren::state::kLiveLatency, isLiveLatency(), nullptr);
+    root.setProperty (siren::state::kLinkChannel, getLinkChannel(), nullptr);
 
     auto compare = root.getOrCreateChildWithName (siren::state::kCompare, nullptr);
     compare.removeAllChildren (nullptr);
@@ -562,6 +637,7 @@ void SirenProcessor::readSessionState (const juce::ValueTree& root)
 {
     mixLocked.store ((bool) root.getProperty (siren::state::kMixLock, false));
     setLiveLatency ((bool) root.getProperty (siren::state::kLiveLatency, false));
+    setLinkChannel ((int) root.getProperty (siren::state::kLinkChannel, 1));   // 1.0.x sessions: channel 1
 
     int mask = 0;
     const auto locked = juce::StringArray::fromTokens (root.getChildWithName (siren::state::kLocks).getProperty (siren::state::kGroups).toString(), ",", {});

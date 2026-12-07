@@ -11,7 +11,7 @@ namespace
 
     juce::StringArray followBlurbs()
     {
-        return { "Hears the chords of the beat on the sidechain (and learns them on the Chord Map).",
+        return { "Hears the chords of the beat (sidechain or Siren Link) and learns them on the Chord Map.",
                  "Scale steps in a key: set it, or leave it on Auto.",
                  "Follows the chord you hold on MIDI.",
                  "Each voice sings one MIDI note you hold, exactly.",
@@ -33,7 +33,7 @@ namespace
     }
 
     const char* kEasyHelp =
-        "1. Put your beat on Siren's sidechain (or pick Key or MIDI).\n"
+        "1. Put Siren Link on your beat, or route the beat into Siren's sidechain.\n"
         "2. Choose an Arrangement and how many Voices.\n"
         "3. Sing. Siren harmonizes to the chord under every word.\n\n"
         "On the first play of a song Siren writes its chords onto the timeline (the Chord Map); "
@@ -163,7 +163,7 @@ SirenEditor::SirenEditor (SirenProcessor& p)
         {
             g.setColour (colours.textDim);
             g.setFont (Theme::labelFont (10.5f));
-            g.drawFittedText ("Right-click: MIDI learn  |  Double-click: reset\nSidechain = the beat  |  MIDI = chords or notes",
+            g.drawFittedText ("Right-click: MIDI learn  |  Double-click: reset\nSidechain or Siren Link = the beat  |  MIDI = chords or notes",
                               juce::Rectangle<int> (kCanvasW - 330, kFooterY + 4, 320, 34), juce::Justification::centredRight, 2);
         }
     };

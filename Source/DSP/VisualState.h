@@ -48,6 +48,11 @@ struct VisualState
     std::atomic<bool>  sideConnected { false };    // the host feeds the sidechain bus at all
     std::atomic<int>   midiNotesSeen { 0 };        // 1.0.1: note-ons since load (written by the plug-in, not the engine)
 
+    // 1.1.0 Beat Link (written by the plug-in, not the engine).
+    std::atomic<int>   linkChannel { 1 };          // 0 = off, 1..4
+    std::atomic<int>   linkStatus { 0 };           // link::Reader::Status
+    std::atomic<bool>  linkInUse { false };        // the beat Siren hears comes from Siren Link right now
+
     // The Chord Map lane.
     std::atomic<double> ppq { 0.0 };               // song position of the vocal being heard
     std::atomic<bool>   playing { false };

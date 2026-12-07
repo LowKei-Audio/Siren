@@ -1,7 +1,7 @@
 #pragma once
 // Non-parameter state stored in the APVTS tree, saved with sessions:
 //
-//   <Siren stateVersion="1" uiMode="pro" mixLock="0" liveLatency="0" presetName=... factoryIndex=...>
+//   <Siren stateVersion="1" uiMode="pro" mixLock="0" liveLatency="0" linkChannel="1" presetName=... factoryIndex=...>
 //     <PARAM id=... value=.../>                      (APVTS parameters)
 //     <MidiMap><Map cc="21" param="decay"/></MidiMap>
 //     <Locks groups="Space,Tone"/>                    (Ripple randomizer locks)
@@ -24,6 +24,7 @@ inline const juce::Identifier kStateVersion ("stateVersion");
 inline const juce::Identifier kUiMode       ("uiMode");        // "easy" | "pro": a view choice, not part of a sound
 inline const juce::Identifier kMixLock      ("mixLock");       // presets leave Mix alone: a session choice
 inline const juce::Identifier kLiveLatency  ("liveLatency");   // Live (3 ms) or Studio (15 ms): a session choice
+inline const juce::Identifier kLinkChannel  ("linkChannel");   // 1.1.0 Beat Link: 0 = off, 1..4 (missing = 1)
 inline const juce::Identifier kPresetName   ("presetName");
 inline const juce::Identifier kFactoryIndex ("factoryIndex");
 
