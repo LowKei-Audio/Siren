@@ -12,7 +12,7 @@ Reaper and others), and as a standalone app.
 
 Installing
 
-1.  Run Siren-1.1.0-Windows-Setup.exe.
+1.  Run Siren-1.1.1-Windows-Setup.exe.
 2.  Pick VST3 and CLAP plug-ins and standalone app (the default) or Plug-ins only.
 3.  Rescan plug-ins in your DAW. Siren and Siren Link are listed under the vendor LowKei Audio.
 
@@ -40,9 +40,10 @@ Quick start
 
 Siren Link: the beat without routing
 
-Siren Link is a small companion plug-in, installed with Siren. Load it on the track, deck or pads
-that play the beat (the chords and bass matter most). The beat passes through untouched, with no
-delay, and every Siren in the session hears it.
+Siren Link is a small companion plug-in, installed with Siren. Load it on the track that plays the
+chords: the full beat, or the part with the keys, the chord sample or the bass. Drums alone have no
+notes to follow. The beat passes through untouched, with no delay, and every Siren in the session
+hears it.
 
 -   Both use Link channel 1 unless you change it. For a second beat in the same session, set that
     Siren Link and its Sirens to another channel (Siren: Settings > Beat Link; Siren Link: its
@@ -53,7 +54,9 @@ delay, and every Siren in the session hears it.
     one going out to Off, and the other Siren Link takes over the channel.
 -   Siren's chord screen says Beat from Siren Link 1 while it follows it.
 -   If the beat is also routed into Siren's sidechain, the sidechain comes first while it plays.
-    Siren Link takes over after one second of silence on the sidechain.
+    Siren Link takes over after one second of silence on the sidechain, or at once if the sidechain
+    carries drums only.
+-   Do not put Siren Link on the master: it would hear the vocal and Siren's own harmonies.
 
 Routing the beat into the sidechain
 
@@ -66,13 +69,24 @@ Routing the beat into the sidechain
 With no beat (no sidechain and no Siren Link), Beat mode still works: Siren uses the key it hears in
 the vocal. The ribbon tells you this.
 
+Drums only. A beat with no notes (a drum kit alone) has no chords to follow. Siren notices this,
+follows the key it hears in the vocal instead, and the chord screen says Drums only. Give Siren the
+part that plays the chords.
+
 Serato Studio
 
-Serato Studio cannot send audio to a plug-in's sidechain, so use Siren Link:
+In Serato Studio, plug-ins go in the FX slots of a track: an Audio Track, a Sample, Drum, Instrument
+or Plugin Deck, or the Master track (select it, then Show FX Panel).
 
-1.  Load Siren on the vocal's deck or pads, with Follow on Beat.
-2.  Load Siren Link on the deck or pads that play the beat.
-3.  Press play. Siren follows the beat's chords, and the chord screen says Beat from Siren Link 1.
+1.  Put Siren in an FX slot of what you want harmonized: the vocal's Audio Track, or an Instrument
+    or Sample Deck. Set Follow to Beat.
+2.  Put Siren Link in an FX slot of the deck or Audio Track that plays the chords: an Instrument
+    Deck with keys or pads, a Sample Deck with a chord sample, or the Audio Track with the full
+    beat. Not the Drum Deck alone, and not the Master track.
+3.  Press play. Siren follows the chords, and the chord screen says Beat from Siren Link 1.
+
+If you route a deck into Siren's sidechain instead, choose the deck that plays the chords. With only
+the Drum Deck on the sidechain, Siren follows the vocal's key and the chord screen says Drums only.
 
 -   The Chord Map needs Serato to report the song position to plug-ins. Settings > Host readout
     shows whether it does (Play position from host). Live chord-following works either way.
@@ -243,15 +257,17 @@ Tips
 
 Troubleshooting
 
-  Problem                                                                        Fix
-  ------------------------------------------------------------------------------ --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-  The ribbon says "Put Siren Link on the beat, or route it into the sidechain"   Siren hears no beat. Load Siren Link on the beat's track, or route the beat into Siren's sidechain (see above).
-  The screen says "No beat heard: following the vocal's key"                     Nothing arrives from the sidechain or Siren Link. Load Siren Link on the beat (in Serato Studio, this is the way), check its channel matches Siren's (Settings > Beat Link), and press play.
-  Siren Link says "No Siren listening yet"                                       Siren is on another channel, or set to Off. In Siren: Settings > Beat Link > the same channel.
-  Siren Link says "used by another Siren Link"                                   Two Siren Links are on the same channel. Pick another channel on one of them (and on its Sirens).
-  Siren Link says "Shared memory unavailable"                                    Windows refused the shared memory Siren Link uses (rare; security software can do this). Route the beat into the sidechain instead, and send us the Host readout.
-  The screen says "No MIDI arriving"                                             The host sends Siren no MIDI. In FL Studio, add a MIDI Out channel and set its Port, then in Siren's wrapper (cog > Settings) set the MIDI Input port to the same number. Notes in MIDI Out's Piano roll then reach Siren. In Serato Studio use Beat or Key.
-  Harmonies change a moment late                                                 That is the first pass. The Chord Map makes the next pass exact (Chord Map: Learn + Use).
-  Wrong chord on a busy beat                                                     Set Ear to Steady. If one section stays wrong, clear the map and play it again, or use Key mode for that part.
-  Harmonies flutter on a breathy take                                            Raise Sensitivity, or pick the right Range
-  Siren or Siren Link is not listed in Serato Studio                             Setup > Plugins: enable Default VST Folder and click Scan
+  Problem                                                                                 Fix
+  --------------------------------------------------------------------------------------- --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  The ribbon says "Put Siren Link on the beat, or route it into the sidechain"            Siren hears no beat. Load Siren Link on the beat's track, or route the beat into Siren's sidechain (see above).
+  The screen says "No beat heard: following the vocal's key"                              Nothing arrives from the sidechain or Siren Link. Load Siren Link on the beat (in Serato Studio, this is the way), check its channel matches Siren's (Settings > Beat Link), and press play.
+  Siren Link says "No Siren listening yet"                                                Siren is on another channel, or set to Off. In Siren: Settings > Beat Link > the same channel.
+  Siren Link says "used by another Siren Link"                                            Two Siren Links are on the same channel. Pick another channel on one of them (and on its Sirens).
+  Siren Link says "Shared memory unavailable"                                             Windows refused the shared memory Siren Link uses (rare; security software can do this). Route the beat into the sidechain instead, and send us the Host readout.
+  The screen says "No MIDI arriving"                                                      The host sends Siren no MIDI. In FL Studio, add a MIDI Out channel and set its Port, then in Siren's wrapper (cog > Settings) set the MIDI Input port to the same number. Notes in MIDI Out's Piano roll then reach Siren. In Serato Studio use Beat or Key.
+  Harmonies change a moment late                                                          That is the first pass. The Chord Map makes the next pass exact (Chord Map: Learn + Use).
+  Wrong chord on a busy beat                                                              Set Ear to Steady. If one section stays wrong, clear the map and play it again, or use Key mode for that part.
+  Harmonies flutter on a breathy take                                                     Raise Sensitivity, or pick the right Range
+  Siren or Siren Link is not listed in Serato Studio                                      Setup > Plugins: enable Default VST3 Folder and click Scan
+  The screen says "Drums only"                                                            The sidechain or Siren Link hears a part with no notes (a drum kit). Move Siren Link (or the sidechain) to the deck or track that plays the chords.
+  Harmonies sound slightly out of tune with a beat on the sidechain (1.1.0 and earlier)   Fixed in 1.1.1: Siren no longer takes a tuning from drums. Update to 1.1.1.

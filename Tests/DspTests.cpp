@@ -8,6 +8,10 @@
 // alignment, bypass, Beat mode end to end, the Chord Map removing the detection lag,
 // the fade-to-dry sound change, block-size independence, non-finite input, a stability
 // fuzz with the Heat Shield off, Glue and Width) and every sample rate.
+// 1.1.1 tonality gate: drums alone (with tonal bodies at off-grid pitches, as in a
+// Serato Studio drum kit) give no chord, no key and no tuning, and an in-tune lead
+// stays in tune; chords, chords with drums, detuned chords, supersaw, vibrato, lo-fi
+// wow and a staccato line all stay tonal; vibrato no longer fakes a tuning.
 // 1.1.0 Beat Link: the shared-memory link (exact samples, the mono rule, channels,
 // ownership, timeouts, rates, listener counts, jitter and wrap-around, a second
 // process), and a linked beat driving the engine exactly like a routed one.
@@ -895,6 +899,190 @@ void testSampleRates()
     }
 }
 
+// ------------------------------------------------------------------------------------ tonality gate (1.1.1)
+/** Drums with tonal bodies at pitches off the A440 grid: an 808 kick sweeping to 52 Hz, a snare
+    body (198 and 331 Hz) with noise, a tom (141 Hz), hats. `k` moves the bodies' pitch. This is
+    what a Serato Studio drum kit sends: 1.1.0 read "tuned -43 cents" and chords from it. */
+struct Drums
+{
+    double k = 1.0, t = 0.0;
+    std::mt19937 rng { 3 };
+    std::normal_distribution<float> nd { 0.0f, 1.0f };
+    float hp = 0.0f, lastN = 0.0f;
+    float next()
+    {
+        float y = 0.0f;
+        const double bar = std::fmod (t, 2.0);
+        auto hit = [&] (double at, double len) { const double p = bar - at; return (p >= 0.0 && p < len) ? p : -1.0; };
+        for (double at : { 0.0, 0.75, 1.25 })
+            if (const double p = hit (at, 0.9); p >= 0.0)
+                y += (float) (0.7 * std::exp (-p * 3.5) * std::sin (kTwoPiD * (52.0 * p + 98.0 / 30.0 * (1.0 - std::exp (-p * 30.0)))));
+        for (double at : { 0.5, 1.5 })
+            if (const double p = hit (at, 0.25); p >= 0.0)
+                y += (float) (std::exp (-p * 18.0) * (0.25 * std::sin (kTwoPiD * 198.0 * k * p) + 0.12 * std::sin (kTwoPiD * 331.0 * k * p))
+                              + 0.35 * std::exp (-p * 25.0) * nd (rng));
+        if (const double p = hit (1.75, 0.3); p >= 0.0) y += (float) (0.3 * std::exp (-p * 9.0) * std::sin (kTwoPiD * 141.0 * k * p));
+        const double ph = std::fmod (t, 0.125);
+        const float n = nd (rng);
+        hp = 0.9f * (hp + n - lastN);
+        lastN = n;
+        if (ph < 0.03) y += 0.12f * hp * (float) std::exp (-ph * 120.0);
+        t += 1.0 / kSr;
+        return y;
+    }
+};
+
+/** Tonal material that blurs the grid on purpose (each must still count as notes). */
+struct Pad
+{
+    enum Kind { Supersaw, Vibrato, LoFi, Staccato } kind;
+    double t = 0.0;
+    std::vector<double> ph = std::vector<double> (21, 0.0), det = std::vector<double> (21, 0.0);
+    explicit Pad (Kind k) : kind (k)
+    {
+        std::mt19937 rng (5);
+        std::uniform_real_distribution<double> u (-1.0, 1.0);
+        for (auto& d : det) d = 25.0 * u (rng);   // supersaw spread: +-25 cents
+    }
+    float next()
+    {
+        static const int prog[4][3] = { { 60, 63, 67 }, { 56, 60, 63 }, { 63, 67, 70 }, { 58, 62, 65 } };   // Cm Ab Eb Bb
+        const int* c = prog[(int) (t / 2.0) % 4];
+        double y = 0.0;
+        switch (kind)
+        {
+            case Supersaw:
+                for (int k = 0; k < 3; ++k)
+                    for (int v = 0; v < 7; ++v)
+                    {
+                        auto& p = ph[(size_t) (k * 7 + v)];
+                        p += midiHz (c[k] + det[(size_t) (k * 7 + v)] / 100.0) / kSr;
+                        p -= std::floor (p);
+                        y += 0.02 * (2.0 * p - 1.0);
+                    }
+                break;
+            case Vibrato:   // +-30 cents at 5 Hz
+            case LoFi:      // +-15 cents of wow at 0.5 Hz
+            {
+                const double v = kind == Vibrato ? 0.3 * std::sin (kTwoPiD * 5.0 * t) : 0.15 * std::sin (kTwoPiD * 0.5 * t);
+                for (int k = 0; k < 3; ++k)
+                    for (int h = 1; h <= 5; ++h) y += 0.05 / h * std::sin (kTwoPiD * midiHz (c[k] + v) * h * t);
+                break;
+            }
+            case Staccato:   // one saw line, 0.3 s on / 0.2 s off
+            {
+                static const int line[] = { 60, 63, 67, 70, 67, 63, 62, 60 };
+                const double p = std::fmod (t, 0.5);
+                ph[0] += midiHz (line[(int) (t / 0.5) % 8]) / kSr;
+                ph[0] -= std::floor (ph[0]);
+                y = p < 0.3 ? 0.3 * std::exp (-p * 4.0) * (2.0 * ph[0] - 1.0) : 0.0;
+                break;
+            }
+        }
+        t += 1.0 / kSr;
+        return (float) y;
+    }
+};
+
+/** Runs a listener over `seconds` of `src`; returns the share of sounding frames (after 1 s) judged tonal. */
+template <typename Src>
+double tonalShare (ChordListener& l, Src& src, double seconds)
+{
+    l.prepare (kSr);
+    std::vector<float> buf (512);
+    int sounding = 0, tonal = 0;
+    for (int b = 0; b < (int) (seconds * kSr / 512.0); ++b)
+    {
+        for (auto& v : buf) v = src.next();
+        if (l.push (buf.data(), 512) && l.reading().signal && b * 512 > (int) kSr)
+        {
+            ++sounding;
+            if (l.reading().tonal) ++tonal;
+        }
+    }
+    return sounding > 0 ? (double) tonal / sounding : 0.0;
+}
+
+void testTonalityGate()
+{
+    section ("Tonality gate: drums alone are not chords; blurred notes still are (1.1.1)");
+    for (double k : { 1.0, 0.97, 0.96 })
+    {
+        ChordListener l;
+        Drums d; d.k = k;
+        const double share = tonalShare (l, d, 8.0);
+        const auto& r = l.reading();
+        CHECK (share < 0.1, "drums (bodies x%.2f): judged tonal only %.0f%% of the time", k, share * 100.0);
+        CHECK (r.chord == 0 && r.key < 0, "drums alone: no chord, no key (%s)", r.chord > 0 ? chordName (r.chord).c_str() : "-");
+        CHECK (r.tuningCents == 0.0f, "drums alone never move the tuning (%+.1f cents)", r.tuningCents);
+    }
+    {
+        ChordListener l;
+        Beat b; b.chords = { { 0.0, 0, { 0, 3, 7 } }, { 2.0, 8, { 0, 4, 7 } } }; b.drums = true;
+        struct Both { Beat& b; Drums d; float next() { return b.next() + d.next(); } } src { b, {} };
+        CHECK (tonalShare (l, src, 8.0) > 0.99, "chords with drums (both kits) stay tonal");
+        CHECK (l.reading().chord == chordId (8, 0), "and the chord is read (Ab: %s)", chordName (l.reading().chord).c_str());
+    }
+    {
+        ChordListener l;
+        Beat b; b.chords = { { 0.0, 0, { 0, 4, 7 } } }; b.detune = -43.0;
+        CHECK (tonalShare (l, b, 8.0) > 0.99, "a beat tuned -43 cents stays tonal");
+        CHECK (std::abs (l.reading().tuningCents + 43.0f) < 3.0f, "and its tuning is still found (%+.1f cents)", l.reading().tuningCents);
+    }
+    const char* names[] = { "supersaw (+-25 cents)", "vibrato (+-30 cents)", "lo-fi wow", "staccato line" };
+    for (auto kind : { Pad::Supersaw, Pad::Vibrato, Pad::LoFi, Pad::Staccato })
+    {
+        ChordListener l;
+        Pad p (kind);
+        const double share = tonalShare (l, p, 10.0);
+        CHECK (share > 0.99, "%s stays tonal (%.0f%%)", names[kind], share * 100.0);
+        if (kind == Pad::Vibrato)
+            CHECK (std::abs (l.reading().tuningCents) < 10.0f, "vibrato does not fake a tuning (%+.1f cents; 1.1.0: +36)", l.reading().tuningCents);
+    }
+}
+
+void testDrumsOnlySidechain()
+{
+    section ("An in-tune lead stays in tune with drums alone on the sidechain (1.1.1, the Serato capture)");
+    // The capture: a C4 lead with vibrato, a third up, only the drum kit on the sidechain.
+    // 1.1.0 read the drums as tuned (up to +-48 cents here), misread C4 as B3 and sang between notes.
+    auto render = [] (bool drums, double k, int& lead, float& tuning)
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Beat;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; }, kSr, 0.0, 0.25);
+        Drums d; d.k = k;
+        TransportInfo t; t.bpm = 120.0; t.isPlaying = true; t.hasPpq = true;
+        const int block = 512, n = (int) (8.0 * kSr) / block * block;
+        std::vector<float> L (block), R (block), sl (block), out;
+        for (int i = 0; i < n; i += block)
+        {
+            for (int j = 0; j < block; ++j) { L[(size_t) j] = R[(size_t) j] = s.next(); sl[(size_t) j] = d.next(); }
+            e->process (L.data(), R.data(), block, t, drums ? sl.data() : nullptr, drums ? sl.data() : nullptr);
+            for (int j = 0; j < block; ++j) out.push_back (0.5f * (L[(size_t) j] + R[(size_t) j]));
+            t.ppqAtBlockStart += block * t.bpm / 60.0 / kSr;
+        }
+        lead = e->getVisualState().leadNote.load();
+        tuning = e->getListener().reading().tuningCents;
+        return out;
+    };
+    int lead0 = 0; float tune0 = 0.0f;
+    const auto ref = render (false, 1.0, lead0, tune0);
+    for (double k : { 1.0, 0.97, 0.96 })
+    {
+        int lead = 0; float tune = 0.0f;
+        const auto out = render (true, k, lead, tune);
+        CHECK (lead == 60, "drums x%.2f: the lead is read as C4 (got %d)", k, lead);
+        CHECK (! (tune != 0.0f), "drums x%.2f: no tuning taken from the drums (%+.1f)", k, tune);
+        for (double at : { 6.0, 7.0 })
+        {
+            const double h = pitchHz (out, (size_t) (at * kSr), 4096), h0 = pitchHz (ref, (size_t) (at * kSr), 4096);
+            CHECK (std::abs (1200.0 * std::log2 (h / h0)) < 8.0, "drums x%.2f at %.0f s: the harmony matches the no-sidechain one (%.1f vs %.1f Hz)", k, at, h, h0);
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------ Beat Link (1.1.0)
 /** A private region per test run, so tests never meet a real Siren Link (or each other). */
 std::string testRegionName (const char* tag)
@@ -1151,6 +1339,8 @@ int main()
     testBlockSizeIndependence();
     testRobustness();
     testSampleRates();
+    testTonalityGate();
+    testDrumsOnlySidechain();
     testLinkBasics();
     testLinkJitterAndWrap();
 #if ! defined(_WIN32)

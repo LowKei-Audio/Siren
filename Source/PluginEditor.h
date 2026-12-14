@@ -48,6 +48,8 @@ public:
     void setProMode (bool pro);
     void setDarkTheme (bool dark);
     juce::Component& getCanvas() noexcept { return canvas; }
+    /** Tests: the Scale selector (dimmed when it has no effect). */
+    juce::Component* getScaleSelector() noexcept { return scaleSel; }
 
 private:
     void timerCallback() override;

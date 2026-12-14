@@ -128,7 +128,11 @@ void ChordRibbon::paint (juce::Graphics& g)
     const juce::String keyText = tm.key >= 0 ? " (" + juce::String (keyName (tm.key)).toUpperCase() + ")" : juce::String();
     const juce::String linkName = "Siren Link " + juce::String (tm.linkChannel);
     juce::String info;
-    if (follow == Follow::Beat && ! tm.sideSignal && tm.chordSource == (int) ChordSource::Map)
+    if (follow == Follow::Beat && tm.sideSignal && ! tm.beatTonal && tm.chordSource == (int) ChordSource::Map)
+        info = "Drums only (no notes): playing the Chord Map";
+    else if (follow == Follow::Beat && tm.sideSignal && ! tm.beatTonal)
+        info = "Drums only (no notes): following the vocal's key" + keyText + ". Put Siren Link on the chords";
+    else if (follow == Follow::Beat && ! tm.sideSignal && tm.chordSource == (int) ChordSource::Map)
         info = "Beat quiet: playing the Chord Map";
     else if (follow == Follow::Beat && ! tm.sideSignal && tm.linkStatus == kLinkRateMismatch)
         info = linkName + " runs at another sample rate: using the key meanwhile";

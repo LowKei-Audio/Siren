@@ -335,15 +335,17 @@ void HeaderBar::showSettingsMenu()
 void HeaderBar::showSeratoGuide()
 {
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Using Siren in Serato Studio",
-        "1. Load Siren on the vocal's deck or pads (Follow: Beat).\n"
-        "2. Load Siren Link on the deck or pads that play the beat (its chords and bass).\n"
-        "3. Play. Siren hears the beat through Siren Link and follows its chords. The chord screen says "
-        "BEAT FROM SIREN LINK 1.\n\n"
-        "Serato Studio cannot send audio to a plug-in's sidechain, so Siren Link carries the beat instead. "
-        "Both use channel 1 unless you change it (Siren: Settings > Beat Link; Siren Link: its channel buttons). "
-        "Use another channel for a second song or beat.\n\n"
-        "Without Siren Link, Beat mode follows the key it hears in the vocal. For an exact key from the first "
-        "note, set Key in the Harmony panel.\n\n"
+        "1. Put Siren in an FX slot of what you want harmonized: the vocal's Audio Track, or an "
+        "Instrument, Sample or Plugin Deck (Follow: Beat).\n"
+        "2. Give Siren the chords: put Siren Link in an FX slot of the deck or Audio Track that plays "
+        "them (keys, a chord sample, the full beat). Use one Siren Link per channel.\n"
+        "3. Play. The chord screen says BEAT FROM SIREN LINK 1.\n\n"
+        "Do not put Siren Link on the Master track: it would hear the vocal and Siren's own harmonies.\n\n"
+        "If you route a deck into Siren's sidechain instead, pick the one that plays the chords. Drums alone "
+        "have no notes: Siren then follows the key it hears in the vocal, and the chord screen says "
+        "Drums only. A sidechain with drums only never outranks Siren Link.\n\n"
+        "Both plug-ins use Link channel 1 unless you change it (Siren: Settings > Beat Link; Siren Link: its "
+        "channel buttons). For an exact key from the first note, set Key in the Harmony panel.\n\n"
         "Serato Studio sends no MIDI to effects, so MIDI Chord and MIDI Notes have nothing to follow there: "
         "use Beat or Key.",
         "OK", this);

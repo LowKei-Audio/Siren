@@ -261,3 +261,40 @@ Failure modes, flagged before the build.
 
 Out of scope for 1.1: sending chords or keys from other plug-ins, network links between computers,
 and a Siren Link standalone app.
+
+11. 1.1.1: drums are not chords
+
+What the Serato capture showed. Siren was on an Instrument Deck (a synth lead in C minor) with the
+Drum Deck on its sidechain. The listener read chords (F5, D7, Esus2, Eb5), a key and a tuning of -43
+cents from the drums. The voice engine places the lead on the beat's tuning grid, so an in-tune C4
+sat at +44 cents on that grid and flipped to C# with vibrato. It then harmonized C# (an F# over C
+minor) and pulled every voice toward the drums' false grid, which left voices about a quarter-tone
+off. This was reproduced in the engine with synthetic drums whose bodies sit off the A440 grid: at
++-45 cents the lead was misread as B3.
+
+Gate. Each analysis frame gets two scores; the larger counts:
+
+  Cue              Measures                                                                                                    Fails on
+  ---------------- ----------------------------------------------------------------------------------------------------------- --------------------------------------------------
+  Grid coherence   How well the peaks' offsets from the semitone grid agree (circular mean length), discounted below 6 peaks   Vibrato: its sidebands sit off the grid
+  Stationarity     Share of peak weight found at the same bin, within 1.5 dB, one hop earlier                                  Staccato lines, whose notes stop within a window
+
+Drums fail both: as the 341 ms window slides over a short hit, its peak rises and falls, and its few
+partials sit at unrelated offsets. A ~1 s average with hysteresis (on above 0.55, off below 0.45)
+decides tonal. Measured averages: drums alone 0.11 to 0.35; chords, chords with drums, a -43 cent
+beat, supersaw (+-25 cents), vibrato (+-30 cents), lo-fi wow and a staccato saw line 0.58 to 0.99.
+
+When it is not tonal: no chord, no key and no Chord Map learning, and the engine applies no tuning.
+Beat mode follows the vocal's key and the screen says so. The tuning learns only from frames with
+grid coherence of 0.6 or more, which also ends a +36 cent false tuning from vibrato pads (present
+since 1.0).
+
+Priority. The plug-in probes the host sidechain with its own listener. A sidechain that sounds but
+has no notes does not outrank a playing Siren Link, and the Host readout says why.
+
+Considered and dropped: a separate output ceiling. Heat Shield, on by default, is already a -0.3
+dBFS lookahead limiter, so the clipping in the capture came from the effects after Siren.
+
+Known limit (pre-existing, for a later release): chord reading on heavy vibrato (+-30 cents) is
+unreliable; the gate keeps it tonal and stops the false tuning, but the chords it reads can be
+wrong.

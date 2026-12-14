@@ -45,6 +45,7 @@ struct VisualState
     std::atomic<int>   key { -1 };                 // key in use (root + 12 * minor)
     std::atomic<float> tuningCents { 0.0f };
     std::atomic<bool>  sideSignal { false };       // the sidechain carries sound
+    std::atomic<bool>  beatTonal { true };         // 1.1.1: ...and it has notes, not only drums
     std::atomic<bool>  sideConnected { false };    // the host feeds the sidechain bus at all
     std::atomic<int>   midiNotesSeen { 0 };        // 1.0.1: note-ons since load (written by the plug-in, not the engine)
 

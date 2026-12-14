@@ -89,6 +89,7 @@ juce::String SirenLinkEditor::listenersLine() const
     if (! proc.status.processing.load() || (Sender::Status) proc.status.state.load() != Sender::Status::Sending)
         return "Siren on any vocal hears the beat on its Beat Link channel (default 1)";
     const int n = proc.status.listeners.load();
+    if (proc.status.drumsOnly.load()) return "This part has no notes: put Siren Link on a part that plays the chords";
     if (n == 0) return "No Siren listening yet (in Siren: Settings > Beat Link > Channel " + juce::String (ch) + ")";
     return "Heard by " + juce::String (n) + (n == 1 ? " Siren" : " Sirens");
 }
@@ -157,8 +158,10 @@ void SirenLinkEditor::paint (juce::Graphics& g)
     g.drawText ("HEARING", chordArea.removeFromLeft (70.0f), juce::Justification::centredRight);
     g.setColour (juce::Colour (0xff59f0d2));
     g.setFont (Theme::titleFont (26.0f));
-    g.drawText (chord > 0 ? juce::String (siren::chordName (chord)) : juce::String ("-"), chordArea.withTrimmedLeft (10.0f),
-                juce::Justification::centredLeft);
+    const bool drums = proc.status.drumsOnly.load();
+    if (drums) { g.setColour (juce::Colour (0xffffc46b)); g.setFont (Theme::titleFont (15.0f)); }
+    g.drawText (chord > 0 ? juce::String (siren::chordName (chord)) : drums ? juce::String ("DRUMS ONLY") : juce::String ("-"),
+                chordArea.withTrimmedLeft (10.0f), juce::Justification::centredLeft);
 
     // Footer.
     g.setColour (pal.textDim);

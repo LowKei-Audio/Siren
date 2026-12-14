@@ -63,6 +63,7 @@ public:
         std::atomic<int> listeners { 0 };
         std::atomic<float> peak { 0.0f };      // max-hold, taken by the editor
         std::atomic<int> chord { 0 };          // what the beat plays (Theory.h chord id)
+        std::atomic<bool> drumsOnly { false }; // 1.1.1: sound, but no notes (no chords to send)
         std::atomic<bool> processing { false };// at least one block since prepare
         std::atomic<bool> mapped { false };    // the shared region is open
     } status;

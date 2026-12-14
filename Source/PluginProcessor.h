@@ -21,7 +21,9 @@
 // timeline).
 //
 // 1.1.0 Beat Link: where the beat comes from, in order:
-//   1. the host's sidechain, while it carries sound (it stays in charge for 1 s of quiet);
+//   1. the host's sidechain, while it carries sound (it stays in charge for 1 s of quiet)
+//      and, 1.1.1, while that sound has notes: a sidechain with drums only (Serato's
+//      drum deck) hands over to a Siren Link that is playing;
 //   2. Siren Link on the chosen channel (default 1), through shared memory: the route for
 //      Serato Studio, which cannot feed a plug-in's sidechain;
 //   3. nothing: Beat mode follows the vocal's key, exactly as in 1.0.1.
@@ -161,6 +163,8 @@ private:
     siren::link::Reader linkReader { linkMap };
     std::atomic<int> linkChannelWanted { 1 };
     juce::int64 sideQuietSamples = std::numeric_limits<juce::int64>::max() / 2;   // audio thread
+    siren::ChordListener sideProbe;   // 1.1.1: is the host sidechain tonal? (audio thread; display-free)
+    std::atomic<bool> sideDrumsOnly { false };   // 1.1.1: the sidechain sounds but has no notes (readout)
     /** Audio thread: the beat from Siren Link when the sidechain is not in charge. */
     void pullLinkedBeat (const float*& scL, const float*& scR, bool hostSide, float hostSidePeak, int n) noexcept;
 

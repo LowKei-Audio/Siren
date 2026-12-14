@@ -87,6 +87,7 @@ void SirenLinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (peak > status.peak.load (rl)) status.peak.store (peak, rl);
     const auto& reading = listener.reading();
     status.chord.store (reading.signal ? reading.chord : 0, rl);
+    status.drumsOnly.store (reading.signal && ! reading.tonal, rl);
     status.processing.store (true, rl);
 }
 

@@ -194,7 +194,7 @@ void SirenEngine::control (const TransportClock& clk, int indexInBlock) noexcept
         mapKey = ks > 0.3f ? k : -1;
     }
     int detected = -1;
-    if (r.key >= 0 && r.keyConfidence > 0.35f) detected = r.key;
+    if (r.key >= 0 && r.keyConfidence > 0.35f) detected = r.key;   // (never from drums alone: 1.1.1)
     else if (mapKey >= 0) detected = mapKey;
     else
     {
@@ -240,8 +240,8 @@ void SirenEngine::control (const TransportClock& clk, int indexInBlock) noexcept
     ctx.chord = chordInUse;
     ctx.chordPcs = pcs;
 
-    // The beat's tuning (only when following it).
-    const float tune = params.follow == Follow::Beat && sideSignal ? clampf (r.tuningCents, -50.0f, 50.0f) * 0.01f : 0.0f;
+    // The beat's tuning (only when following a beat that has notes: 1.1.1, never from drums alone).
+    const float tune = params.follow == Follow::Beat && sideSignal && r.tonal ? clampf (r.tuningCents, -50.0f, 50.0f) * 0.01f : 0.0f;
     voice.setContext (ctx, tune);
     voice.control();
 
@@ -434,6 +434,7 @@ void SirenEngine::publishVisuals() noexcept
     v.key.store (keyInUse, rl);
     v.tuningCents.store (listener.reading().tuningCents, rl);
     v.sideSignal.store (sideSignal, rl);
+    v.beatTonal.store (listener.reading().tonal, rl);
     v.sideConnected.store (sideConnected, rl);
     v.ppq.store (ppqOut, rl);
     v.playing.store (playing, rl);

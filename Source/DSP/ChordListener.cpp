@@ -54,6 +54,7 @@ void ChordListener::prepare (double sampleRate)
     window.resize (kFftSize);
     for (int i = 0; i < kFftSize; ++i) window[(size_t) i] = 0.5f - 0.5f * std::cos (kTwoPi * (float) i / (float) kFftSize);
     mag.assign (kFftSize / 2 + 1, 0.0f);
+    prevMag.assign (kFftSize / 2 + 1, 0.0f);
     buf.assign (kFftSize, {});
     fft.prepare (kFftSize);
     reset();
@@ -68,6 +69,7 @@ void ChordListener::reset() noexcept
     tuneRe = 1.0f; tuneIm = 0.0f;
     pending = 0; pendingCount = 0; silentFrames = 0; keyPending = -1; keyPendingCount = 0;
     frames = 0;
+    lastFrameTonality = 0.0f;
     result = {};
 }
 
@@ -137,7 +139,8 @@ void ChordListener::analyse() noexcept
         for (int k = kLo; k <= kHi; ++k) maxMag = std::max (maxMag, mag[(size_t) k]);
         const float absFloor = maxMag * 0.012f;   // -38 dB under the loudest peak
 
-        float tRe = 0.0f, tIm = 0.0f;
+        float tRe = 0.0f, tIm = 0.0f, tW = 0.0f, sW = 0.0f;
+        int tN = 0;
         const float tuneOffset = std::atan2 (tuneIm, tuneRe) / kTwoPi;   // semitones (-0.5..0.5)
         for (int k = kLo; k <= kHi; ++k)
         {
@@ -165,6 +168,11 @@ void ChordListener::analyse() noexcept
                 const float dev = midiRaw - std::round (midiRaw);
                 tRe += w * std::cos (kTwoPi * dev);
                 tIm += w * std::sin (kTwoPi * dev);
+                tW += w;
+                ++tN;
+                // Stationary: the same peak, within 1.5 dB, one hop ago.
+                const float before = std::max ({ prevMag[(size_t) k - 1], prevMag[(size_t) k], prevMag[(size_t) k + 1] });
+                if (before > 0.0f && std::abs (std::log (b / before)) < 0.173f) sW += w;
             }
 
             const float midi = midiRaw - tuneOffset;
@@ -177,11 +185,29 @@ void ChordListener::analyse() noexcept
             if (hz <= 260.0f) bass[(size_t) p] += wt * (hz < 130.0f ? 1.0f : 0.6f);
         }
 
-        // Tuning moves slowly (a few seconds): it is a property of the record.
-        tuneRe =0.97f * tuneRe + 0.03f * tRe;
-        tuneIm = 0.97f * tuneIm + 0.03f * tIm;
-        result.tuningCents = 100.0f * std::atan2 (tuneIm, tuneRe) / kTwoPi;
+        // 1.1.1 tonality: how well this frame's peaks agree on one tuning grid (1 = all on
+        // one grid), discounted when there are fewer than kFullPeaks of them (two or three
+        // drum partials can agree by chance). Averaged over ~1 s, with hysteresis.
+        constexpr int kFullPeaks = 6;
+        constexpr float kAvg = 1.0f / 24.0f, kOn = 0.55f, kOff = 0.45f, kFrameForTuning = 0.6f;
+        const float coherence = tW > 0.0f ? std::sqrt (tRe * tRe + tIm * tIm) / tW : 0.0f;
+        const float gridded = coherence * std::min (1.0f, (float) tN / (float) kFullPeaks);
+        const float stationary = tW > 0.0f ? sW / tW : 0.0f;
+        lastFrameTonality = std::max (gridded, stationary);
+        result.tonality += (lastFrameTonality - result.tonality) * kAvg;
+        if (result.tonal && result.tonality < kOff) result.tonal = false;
+        else if (! result.tonal && result.tonality > kOn) result.tonal = true;
 
+        // Tuning moves slowly (a few seconds): it is a property of the record. 1.1.1: only
+        // frames whose notes agree on a grid teach it (a drum hit never moves it).
+        if (result.tonal && gridded >= kFrameForTuning)
+        {
+            tuneRe = 0.97f * tuneRe + 0.03f * tRe;
+            tuneIm = 0.97f * tuneIm + 0.03f * tIm;
+            result.tuningCents = 100.0f * std::atan2 (tuneIm, tuneRe) / kTwoPi;
+        }
+
+        std::copy (mag.begin(), mag.end(), prevMag.begin());
         normaliseMax (frame);
         normaliseMax (bass);
         silentFrames = 0;
@@ -194,7 +220,15 @@ void ChordListener::analyse() noexcept
     {
         chromaS[(size_t) i] = silent ? chromaS[(size_t) i] : 0.55f * chromaS[(size_t) i] + 0.45f * frame[(size_t) i];
         bassS[(size_t) i]   = silent ? bassS[(size_t) i]   : 0.55f * bassS[(size_t) i] + 0.45f * bass[(size_t) i];
-        if (! silent) longChroma[(size_t) i] += (frame[(size_t) i] - longChroma[(size_t) i]) * (1.0f / 230.0f);
+        if (! silent && result.tonal) longChroma[(size_t) i] += (frame[(size_t) i] - longChroma[(size_t) i]) * (1.0f / 230.0f);
+    }
+
+    // 1.1.1: no notes (drums only): no chord and no key, so Beat mode follows the vocal's key.
+    if (! silent && ! result.tonal)
+    {
+        result.chord = 0; result.confidence = 0.0f; pending = 0; pendingCount = 0;
+        result.key = -1; result.keyConfidence = 0.0f; keyPending = -1; keyPendingCount = 0;
+        return;
     }
 
     // Silence: hold the last chord ~2 s (a break in the beat), then let go.

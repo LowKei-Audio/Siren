@@ -42,6 +42,7 @@ struct Telemetry
     int   midiNotesSeen = 0;                  // 1.0.1: note-ons since load
     int   linkChannel = 1, linkStatus = 0;    // 1.1.0 Beat Link (link::Reader::Status)
     bool  linkInUse = false;                  // 1.1.0: the beat comes from Siren Link now
+    bool  beatTonal = true;                   // 1.1.1: the beat has notes (not only drums)
     float midiQuietSeconds = 0.0f;            // 1.0.1: host playing in a MIDI mode, no note has ever arrived
     double chordChangedAt = -10.0;            // animation: when the chord in use last changed
 
@@ -115,6 +116,7 @@ struct Telemetry
         linkChannel     = v.linkChannel.load (rl);
         linkStatus      = v.linkStatus.load (rl);
         linkInUse       = v.linkInUse.load (rl);
+        beatTonal       = v.beatTonal.load (rl);
 
         ppq      = v.ppq.load (rl);
         playing  = v.playing.load (rl);

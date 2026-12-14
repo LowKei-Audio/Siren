@@ -14,6 +14,23 @@
 // Peak picking ignores drums and noise (they are not narrow peaks), which is
 // what makes this usable on a full beat, not only on a clean keys part.
 //
+// 1.1.1 tonality gate: drums alone still leave a few peaks (snare and tom bodies,
+// kick sweeps) at pitches off the A440 grid, and 1.1.0 read chords, a key and a
+// "tuning" from them (a Serato Studio drum kit read as "tuned -43 cents" and
+// detuned every harmony). Notes in music share one tuning grid; drum bodies do
+// not. Each frame measures how well its peaks agree on one grid (the coherence of
+// their offsets, discounted when there are only a few peaks); a ~1 s average with
+// hysteresis decides whether the input is tonal. Two cues, the larger wins:
+//   - grid coherence: the peaks' offsets from the semitone grid agree (discounted
+//     below 6 peaks). Catches staccato lines; vibrato sidebands defeat it.
+//   - stationarity: the share of peak weight that was at the same bin, within
+//     1.5 dB, one hop ago. Held notes (vibrato included) stay put; a short hit
+//     rises and falls as the window slides over it. Staccato lines defeat it.
+// Measured (1 s averages): drums alone 0.11-0.35; chords, chords with drums,
+// detuned chords, supersaw, +-30 cent vibrato, lo-fi wow, staccato line 0.58-0.99.
+// Without tonal input the listener reports no chord and no key. The tuning learns
+// only from frames whose peaks agree on a grid (coherence >= 0.6).
+//
 // Plain C++, allocation-free after prepare(). The analysis runs inline on the
 // audio thread: one 4096-point FFT every ~43 ms (a few microseconds).
 
@@ -39,6 +56,10 @@ struct ChordReading
     float keyConfidence = 0.0f;
     float tuningCents = 0.0f;    // the beat's offset from A440
     bool signal = false;         // the sidechain carries sound right now
+    float tonality = kTonalityStart;   // 1.1.1: ~1 s average of the frames' grid coherence (0..1)
+    bool tonal = true;           // 1.1.1: the sound has notes (chords, bass, keys), not only drums
+
+    static constexpr float kTonalityStart = 0.5f;   // neutral: the first chord is not delayed
 };
 
 class ChordListener
@@ -64,6 +85,9 @@ public:
         on the song timeline at the position they describe. */
     int lagSamples() const noexcept { return (kFftSize / 2 + kHop * framesNeeded) * decim; }
 
+    /** Grid coherence of the last analysed frame, 0..1 (tests). */
+    float frameTonality() const noexcept { return lastFrameTonality; }
+
     /** Number of frames analysed since reset (tests). */
     std::uint32_t framesAnalysed() const noexcept { return frames; }
 
@@ -76,12 +100,13 @@ private:
     double fs = 48000.0, fsd = 12000.0;
     int decim = 4, phase = 0, hopCount = 0, framesNeeded = 3;
     Svf aa1, aa2;
-    std::vector<float> ring, window, mag;
+    std::vector<float> ring, window, mag, prevMag;   // prevMag: last frame's magnitudes (1.1.1 stationarity)
     std::vector<std::complex<float>> buf;
     std::int64_t nDec = 0;
     Fft fft;
 
     std::array<float, 12> chromaS {}, longChroma {}, bassS {};
+    float lastFrameTonality = 0.0f;   // tests and tuning of the gate
     float tuneRe = 1.0f, tuneIm = 0.0f;
     int pending = 0, pendingCount = 0, silentFrames = 0, keyPending = -1, keyPendingCount = 0;
     std::uint32_t frames = 0;

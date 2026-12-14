@@ -121,7 +121,7 @@ SirenEditor::SirenEditor (SirenProcessor& p)
     range          = add (new Selector (ctx, P::range));
     sirenPitch     = add (new Selector (ctx, P::sirenPitch));
     keySel->setTooltip ("Key: Auto hears it in the beat (or in the vocal); or set it");
-    scaleSel->setTooltip ("Scale used when the Key is set by hand");
+    scaleSel->setTooltip ("Scale used when the Key is set by hand (with Key on Auto, Siren finds major or minor itself)");
     ear->setTooltip ("Ear: how quickly Siren accepts a new chord (Fast reacts, Steady ignores passing notes)");
     mapMode->setTooltip ("Chord Map: learn the song's chords while it plays and read them ahead (no lag)");
     range->setTooltip ("The singer's range: helps the pitch tracker (setup: presets leave it alone)");
@@ -408,7 +408,8 @@ void SirenEditor::updateContextVisibility()
     const int voices = value (P::voices);
 
     // Controls that only act in some modes are dimmed (still usable, still automatable).
-    dim (scaleSel, f == siren::Follow::Key || f == siren::Follow::Beat || f == siren::Follow::MidiChord);
+    // 1.1.1: Scale only acts when the Key is set by hand (Auto finds major or minor itself).
+    dim (scaleSel, (f == siren::Follow::Key || f == siren::Follow::Beat || f == siren::Follow::MidiChord) && value (P::key) != 0);
     dim (keySel, f != siren::Follow::Fixed && f != siren::Follow::MidiNotes);
     dim (ear, f == siren::Follow::Beat);
     dim (mapMode, f == siren::Follow::Beat);

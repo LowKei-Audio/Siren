@@ -10,6 +10,8 @@
 // 1.1.0: Siren Link (pass-through, zero latency, state, its screen, a second Link on
 // the same channel) and Siren hearing it (the Serato case, priority with a routed
 // sidechain, channels, session data, linked == routed bit for bit).
+// 1.1.1: a drums-only sidechain (Serato's drum deck) hands over to Siren Link and
+// gives no chords on its own; Scale dimmed while Key is Auto.
 //
 // Run: SirenPluginTests             -> exits non-zero on any failure.
 //      SIREN_SNAPSHOT_DIR=/path SirenPluginTests
@@ -30,6 +32,7 @@
 #include <cstdio>
 #include <functional>
 #include <cstdlib>
+#include <random>
 
 #if ! defined(_WIN32)
   #include <unistd.h>
@@ -1238,6 +1241,105 @@ void testSirenHearsLink()
     }
 }
 
+// --- 1.1.1 -------------------------------------------------------------------------------------------
+/** Drums with tonal bodies off the A440 grid (Serato's drum deck on the sidechain). */
+float drumKitSample (double sec)
+{
+    static thread_local std::mt19937 rng (3);
+    std::normal_distribution<float> nd (0.0f, 1.0f);
+    float y = 0.0f;
+    const double bar = std::fmod (sec, 2.0);
+    auto hit = [&] (double at, double len) { const double p = bar - at; return (p >= 0.0 && p < len) ? p : -1.0; };
+    const double tp = 2.0 * juce::MathConstants<double>::pi;
+    for (double at : { 0.0, 0.75, 1.25 })
+        if (const double p = hit (at, 0.9); p >= 0.0) y += (float) (0.7 * std::exp (-p * 3.5) * std::sin (tp * (52.0 * p + 98.0 / 30.0 * (1.0 - std::exp (-p * 30.0)))));
+    for (double at : { 0.5, 1.5 })
+        if (const double p = hit (at, 0.25); p >= 0.0)
+            y += (float) (std::exp (-p * 18.0) * (0.25 * std::sin (tp * 190.0 * p) + 0.12 * std::sin (tp * 318.0 * p)) + 0.35 * std::exp (-p * 25.0) * nd (rng));
+    if (const double p = hit (1.75, 0.3); p >= 0.0) y += (float) (0.3 * std::exp (-p * 9.0) * std::sin (tp * 135.0 * p));
+    return y;
+}
+
+void testDrumSidechainWithLink()
+{
+    section ("Serato: the drum deck on the sidechain, Siren Link on the chords (1.1.1)");
+    // Siren's sidechain carries only drums; Siren Link carries the beat's chords. 1.1.0 let the
+    // sounding sidechain outrank Siren Link (and read chords from the drums).
+    LinkSession ses (true);
+    const int blocks = (int) (6.0 * 48000.0 / 512.0);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::AudioBuffer<float> beat (2, 512), voc (4, 512);
+        for (int s = 0; s < 512; ++s)
+        {
+            const double sec = ses.t + s / 48000.0;
+            const float x = linkBeatSample (sec), d = drumKitSample (sec), v = ses.vowel.next();
+            beat.setSample (0, s, x); beat.setSample (1, s, x);
+            voc.setSample (0, s, v); voc.setSample (1, s, v); voc.setSample (2, s, d); voc.setSample (3, s, d);
+        }
+        juce::MidiBuffer midi;
+        ses.link.processBlock (beat, midi);
+        ses.siren.processBlock (voc, midi);
+        ses.head.ppq += 512 * ses.head.bpm / 60.0 / 48000.0;
+        ses.t += 512 / 48000.0;
+    }
+    auto& v = ses.siren.getVisualState();
+    CHECK (v.linkInUse.load(), "Siren Link wins over a drums-only sidechain");
+    CHECK (v.beatTonal.load() && v.chord.load() == siren::chordId (9, 1), "Siren follows the chords from Siren Link (Am at 6 s: %s)",
+           siren::chordName (v.chord.load()).c_str());
+    const auto rep = ses.siren.hostReport();
+    CHECK (rep.contains ("no notes (drums only?)") && rep.contains ("Siren follows it (the sidechain has no notes"),
+           "the Host readout says why:\n%s", rep.toRawUTF8());
+
+    // Without Siren Link: drums alone give no chord (the vocal's key instead) and the screen says so.
+    LinkSession alone (true);
+    alone.linkRunning = false;
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::AudioBuffer<float> voc (4, 512);
+        for (int s = 0; s < 512; ++s)
+        {
+            const float d = drumKitSample (alone.t + s / 48000.0), x = alone.vowel.next();
+            voc.setSample (0, s, x); voc.setSample (1, s, x); voc.setSample (2, s, d); voc.setSample (3, s, d);
+        }
+        juce::MidiBuffer midi;
+        alone.siren.processBlock (voc, midi);
+        alone.head.ppq += 512 * alone.head.bpm / 60.0 / 48000.0;
+        alone.t += 512 / 48000.0;
+    }
+    auto& w = alone.siren.getVisualState();
+    CHECK (w.sideSignal.load() && ! w.beatTonal.load(), "drums alone: heard, but no notes");
+    CHECK (w.chord.load() == 0 && w.chordSource.load() == (int) siren::ChordSource::Key, "no chord from the drums: the key is used (source %d)",
+           w.chordSource.load());
+    CHECK (std::abs (w.tuningCents.load()) == 0.0f, "no tuning from the drums");
+    {
+        SirenEditor ed (alone.siren);
+        pumpMessages (60);
+        const auto snapDir = juce::SystemStats::getEnvironmentVariable ("SIREN_SNAPSHOT_DIR", {});
+        if (snapDir.isNotEmpty())
+        {
+            const auto out = juce::File (snapDir).getChildFile ("siren_drums_only.png");
+            out.deleteFile();
+            juce::FileOutputStream os (out);
+            juce::PNGImageFormat().writeImageToStream (ed.createComponentSnapshot (ed.getLocalBounds()), os);
+        }
+    }
+}
+
+void testScaleSelector()
+{
+    section ("The Scale selector (1.1.1)");
+    // Scale is dimmed while Key is Auto (it only acts on a key set by hand).
+    SirenProcessor r;
+    SirenEditor ed (r);
+    pumpMessages (30);
+    CHECK (ed.getScaleSelector()->getAlpha() < 0.5f, "Key Auto: Scale dimmed");
+    auto* key = r.getState().getParameter ("key");
+    key->setValueNotifyingHost (key->convertTo0to1 (1.0f));   // C
+    pumpMessages (30);
+    CHECK (ed.getScaleSelector()->getAlpha() == 1.0f, "Key set by hand: Scale active");
+}
+
 void dumpPresets (const juce::File& folder)
 {
     folder.createDirectory();
@@ -1358,6 +1460,8 @@ int main()
     testHostReportAndHints();
     testSirenLinkPlugin();
     testSirenHearsLink();
+    testDrumSidechainWithLink();
+    testScaleSelector();
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

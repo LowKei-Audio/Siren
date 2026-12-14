@@ -184,6 +184,7 @@ void SirenProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     beatAudition.prepare (sampleRate);
     host.sampleRate.store (sampleRate);
     linkReader.prepare (sampleRate);
+    sideProbe.prepare (sampleRate);
     sideQuietSamples = std::numeric_limits<juce::int64>::max() / 2;
     setLatencySamples (engine.getLatencySamples());
 }
@@ -358,7 +359,20 @@ void SirenProcessor::pullLinkedBeat (const float*& scL, const float*& scR, bool 
     // (Serato Studio) is never in charge.
     if (hostSide && hostSidePeak > 1.0e-4f) sideQuietSamples = 0;
     else sideQuietSamples += n;
-    const bool sidechainInCharge = hostSide && sideQuietSamples < (juce::int64) currentSampleRate;
+
+    // 1.1.1: is the sidechain tonal (notes) or drums only? Probed all the time, so a hand-over
+    // either way is decided on the sidechain's own sound (Siren's listener may be on the link).
+    if (hostSide)
+        for (int i = 0; i < n; i += 256)
+        {
+            float mono[256];
+            const int len = std::min (256, n - i);
+            for (int k = 0; k < len; ++k) mono[k] = 0.5f * (scL[i + k] + scR[i + k]);
+            sideProbe.push (mono, len);
+        }
+    const bool sideSounding = hostSide && sideQuietSamples < (juce::int64) currentSampleRate;
+    const bool sidechainInCharge = sideSounding && sideProbe.reading().tonal;
+    sideDrumsOnly.store (sideSounding && ! sideProbe.reading().tonal, rl);
 
     Reader::Status status;
     bool inUse = false;
@@ -391,6 +405,7 @@ juce::String SirenProcessor::hostReport()
     juce::String side = "not connected";
     if (host.sideBus.load (rl))
         side = peak > 1.0e-5f ? "connected, " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB peak"
+                                    + (sideDrumsOnly.load (rl) ? juce::String (", no notes (drums only?): not used for chords") : juce::String())
                               : juce::String ("connected, silent");
 
     juce::String r;
@@ -455,7 +470,9 @@ juce::String SirenProcessor::linkReport() const
             const float pk = linkReader.senderPeak();
             const juce::String level = pk > 1.0e-5f ? juce::String (juce::Decibels::gainToDecibels (pk), 1) + " dB" : juce::String ("silent");
             return on + "Siren Link connected (" + level + "), "
-                   + (v.linkInUse.load (rl) ? "Siren follows it" : "standing by: the sidechain has the beat");
+                   + (v.linkInUse.load (rl) ? (sideDrumsOnly.load (rl) ? "Siren follows it (the sidechain has no notes: drums only?)"
+                                                                       : "Siren follows it")
+                                            : "standing by: the sidechain has the beat");
         }
         case S::RateMismatch: return on + "Siren Link runs at " + juce::String ((int) linkReader.senderRate()) + " Hz, not this rate";
         case S::NoSender:     return on + "no Siren Link playing on this channel";
