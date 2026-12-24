@@ -14,6 +14,8 @@ void VoiceEngine::prepare (double sampleRate)
     accL.assign ((size_t) r, 0.0f);
     accR.assign ((size_t) r, 0.0f);
     accS.assign ((size_t) r, 0.0f);
+    bridgeSamples = (std::int64_t) std::lround (fs * kBridgeMs * 0.001);
+    minRise = (float) (fs * kMinRiseMs * 0.001);
     envAttack = 1.0f - std::exp (-1.0f / (0.004f * (float) fs));
     envRelease = 1.0f - std::exp (-1.0f / (0.015f * (float) fs));
     levelSmooth = 1.0f - std::exp (-1.0f / (0.02f * (float) fs));
@@ -34,6 +36,9 @@ void VoiceEngine::reset() noexcept
     track.fill ({});
     lastTrackK = -1;
     lastVoicedPeriod = (float) (fs / 200.0);
+    lastVoicedPitch = 0.0f;
+    lastVoicedLevel = 0.0f;
+    lastVoicedAt = -1;
     marks.fill ({});
     markCount = 0;
     nextMark = 0.0;
@@ -92,7 +97,23 @@ void VoiceEngine::writeTrack (const PitchReading& r) noexcept
     e.period = r.voiced ? r.period : 0.0f;
     e.pitch = r.voiced ? 69.0f + 12.0f * std::log2 (r.hz / 440.0f) : 0.0f;
     e.clarity = r.clarity;
-    if (r.voiced) lastVoicedPeriod = r.period;
+    // 1.1.2: bridge short dropouts. On chords, pads and full samples the detector flickers
+    // between voiced and unvoiced from one reading to the next, which gated the harmonies on
+    // and off every few milliseconds (a choppy crackle). While the sound carries on at a
+    // similar level, a dropout of up to kBridgeMs keeps the last note.
+    if (r.voiced)
+    {
+        lastVoicedPeriod = r.period;
+        lastVoicedPitch = e.pitch;
+        lastVoicedLevel = r.level;
+        lastVoicedAt = r.centre;
+    }
+    else if (lastVoicedAt >= 0 && r.centre - lastVoicedAt <= bridgeSamples && r.level > 0.35f * lastVoicedLevel)
+    {
+        e.voiced = true;
+        e.period = lastVoicedPeriod;
+        e.pitch = lastVoicedPitch;
+    }
     if (lastTrackK < 0 || kc - lastTrackK > kTrackSize) lastTrackK = kc - 1;
     for (std::int64_t k = lastTrackK + 1; k <= kc; ++k) track[(size_t) (k & (kTrackSize - 1))] = e;
     lastTrackK = std::max (lastTrackK, kc);
@@ -371,6 +392,14 @@ void VoiceEngine::emitGrains (Voice& v, std::int64_t t) noexcept
         const float P = m != nullptr ? m->period : lastVoicedPeriod;
         const float hOut = P / std::max (0.25f, v.formant);
         if (v.next - hOut > (double) t) return;
+        // 1.1.2: a grain never starts part-way up its window. When the period (or the formant)
+        // grows suddenly, the grain due now reaches back before this sample, and its window
+        // used to begin half-way up: a click. Its rising half is squeezed into the time left
+        // instead (see writeGrain), so the grains keep their timing. A rise squeezed under
+        // kMinRiseMs would click by itself: then the grain waits until it has that much room.
+        // (A voice that is only just entering is still silent, and keeps its timing.)
+        if (v.level > 0.01f && v.next - (double) t < (double) minRise && ! (v.next - hOut > (double) t - 1.0))
+            v.next = (double) t + (double) std::min (minRise, hOut);
         const float ratio = clampf (std::exp2 (shift / 12.0f), 0.25f, 4.0f);
         const float spacing = P / ratio;
 
@@ -389,10 +418,12 @@ void VoiceEngine::writeGrain (const Mark& m, const Voice& v, float hOut, float g
     const std::int64_t first = std::max (t, (std::int64_t) std::ceil (v.next - hOut));
     const std::int64_t last = (std::int64_t) std::floor (v.next + hOut);
     const float inv = 1.0f / hOut;
+    // The rising half fits between the first sample this grain can still reach and its centre.
+    const float invRise = 1.0f / std::min (hOut, std::max (1.0f, (float) (v.next - (double) t + 1.0)));
     for (std::int64_t k = first; k <= last; ++k)
     {
         const float j = (float) ((double) k - v.next);
-        const float w = 0.5f + 0.5f * std::cos (kPi * j * inv);
+        const float w = 0.5f + 0.5f * std::cos (kPi * j * (j < 0.0f ? invRise : inv));
         const float y = gain * w * sampleAt ((double) m.pos + (double) (j * v.formant));
         const size_t idx = (size_t) (k & mask);
         if (v.kind == SirenKind) accS[idx] += y;

@@ -221,3 +221,24 @@ Drums fail both: as the 341 ms window slides over a short hit, its peak rises an
 
 **Known limit (pre-existing, for a later release):** chord reading on heavy vibrato (+-30 cents) is unreliable; the gate keeps it tonal and stops the false tuning, but the chords it reads can be wrong.
 
+## 12. 1.1.2: no more crackle
+
+**Report.** Crackle on an instrument and on samples, when notes were added or removed, and while cycling presets.
+
+**Reproduced first.** Test material stops at 5.5 kHz and the voices shift by less than an octave, so energy above 12 kHz in the stack measures artefacts alone. A counter in the voice engine logged every grain whose window started above zero.
+
+| Material (stack only) | Input above 12 kHz | 1.1.1 | 1.1.2 |
+|---|---|---|---|
+| Synth chords, notes coming and going (Key) | -93 dB | -55 dB, 106 cut grains | -92 dB, none |
+| Same, MIDI Notes, notes added and removed every 300 ms | -93 dB | -56 dB | -92 dB |
+| Supersaw lead with glides and gaps | -74 dB | -67 dB | -74 dB |
+| Plug-in, cycling all presets every 250 ms over chords | -93 dB | -76 dB | -84 dB (the rest is octave-up presets) |
+
+**Cause 1: cut grains.** TD-PSOLA emits a grain once its start reaches the output. Its half-width is the period (divided by the formant read rate). When the period grows suddenly (note onsets, chord changes, any sound with more than one note, the formant snap at a preset change), the next grain's start already lies in the past, and the window used to begin half-way up: a step in every harmony voice at once. **Fix:** the rising half is squeezed into the time left before the grain's centre, so grain timing is kept; when that is under 1.5 ms (which would click by itself), the grain waits until it has 1.5 ms of room. A voice that is only just entering (still silent) keeps its timing.
+
+**Cause 2: voicing flicker.** On chords and full samples the tracker alternates voiced and unvoiced readings, which gated the harmonies every few milliseconds (198 flips in 8 s of chords). **Fix:** an unvoiced reading within 50 ms of the last voiced one, at more than 35% of its level, keeps the last period and pitch. Rests and consonants drop in level, so notes still end on time (the stack over a following "s" rises by 1.1 dB).
+
+**Sound.** The long-term spectra of the 31 factory presets move by 0.4 dB at most, levels by 0.14 dB at most. Only Played Harmony and Vocal Keys (no MIDI in the render, so no harmony) stay bit for bit: after a former click, grains are timed slightly differently.
+
+**Considered and dropped:** a second pitch tracker for polyphonic input (a harmonizer follows one line; chords will always give it a single, sometimes changing, note), and a longer bridge (80 ms cut the chops further but lets harmonies hum longer into consonants).
+

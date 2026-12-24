@@ -10,6 +10,8 @@
 // 1.1.0: Siren Link (pass-through, zero latency, state, its screen, a second Link on
 // the same channel) and Siren hearing it (the Serato case, priority with a routed
 // sidechain, channels, session data, linked == routed bit for bit).
+// 1.1.2: no crackle while cycling presets or adding and removing MIDI notes, on a sung
+// melody and on synth chords.
 // 1.1.1: a drums-only sidechain (Serato's drum deck) hands over to Siren Link and
 // gives no chords on its own; Scale dimmed while Key is Auto.
 //
@@ -29,6 +31,7 @@
 #include "UI/Telemetry.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <cstdlib>
@@ -1340,6 +1343,137 @@ void testScaleSelector()
     CHECK (ed.getScaleSelector()->getAlpha() == 1.0f, "Key set by hand: Scale active");
 }
 
+
+// ------------------------------------------------------------------------------------ 1.1.2
+/** Band-limited test material (everything under 5.5 kHz): kind 0 a sung legato melody, kind 1
+    synth chords whose notes are added and removed (Siren on an instrument or a sample). */
+struct CrackleSource
+{
+    int kind = 0;
+    double t = 0.0;
+    std::array<double, 8> ph {}, env {};
+    float next()
+    {
+        constexpr double sr = 48000.0, twoPi = 2.0 * juce::MathConstants<double>::pi;
+        auto hz = [] (double m) { return 440.0 * std::pow (2.0, (m - 69.0) / 12.0); };
+        double y = 0.0;
+        if (kind == 0)
+        {
+            const int mel[] = { 62, 64, 66, 67, 69, 67, 66, 64 };
+            const double f0 = hz (mel[(int) (t / 0.45) % 8] + 0.25 * std::sin (twoPi * 5.5 * t));
+            ph[0] += f0 / sr;
+            ph[0] -= std::floor (ph[0]);
+            for (int h = 1; h * f0 < 5500.0; ++h)
+            {
+                const double f = h * f0;
+                const double a = std::exp (-std::pow ((f - 700.0) / 300.0, 2.0)) + 0.6 * std::exp (-std::pow ((f - 1200.0) / 350.0, 2.0)) + 0.05;
+                y += 0.3 * a / h * std::sin (twoPi * ph[0] * h);
+            }
+        }
+        else
+        {
+            struct N { double on, off; int note; };
+            static const N notes[] { { 0, 1.6, 62 }, { 0.4, 2.4, 66 }, { 0.8, 3.2, 69 }, { 2.0, 4.4, 74 },
+                                     { 3.6, 6.0, 60 }, { 4.0, 7.0, 64 }, { 4.8, 7.5, 67 }, { 5.6, 8.0, 71 } };
+            const double tt = std::fmod (t, 8.0);
+            for (size_t k = 0; k < 8; ++k)
+            {
+                const bool held = tt >= notes[k].on && tt < notes[k].off;
+                env[k] += ((held ? 1.0 : 0.0) - env[k]) * (held ? 0.004 : 0.0015);
+                const double f = hz (notes[k].note);
+                ph[k] += f / sr;
+                ph[k] -= std::floor (ph[k]);
+                for (int h = 1; h * f < 5500.0; ++h) y += 0.12 * env[k] * std::sin (twoPi * h * ph[k]) / h;
+            }
+        }
+        t += 1.0 / sr;
+        return (float) y;
+    }
+};
+
+/** Energy above 12 kHz relative to the whole signal (dB): clicks and cut grains are broadband. */
+double highBandDb (const std::vector<float>& x, size_t from)
+{
+    siren::Svf f[4];
+    for (auto& q : f) { q.prepare (48000.0); q.set (12000.0f, 0.7071f); }
+    double hi = 0.0, all = 0.0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        float y = x[i];
+        for (auto& q : f) y = q.process (y).high;
+        if (i < from) continue;
+        hi += (double) y * y;
+        all += (double) x[i] * x[i];
+    }
+    return 10.0 * std::log10 (hi / (all + 1.0e-20) + 1.0e-20);
+}
+
+void testNoCrackle()
+{
+    section ("1.1.2: no crackle while cycling presets or adding and removing MIDI notes");
+    constexpr int block = 256, blocks = 48000 * 12 / block;
+    for (int kind : { 0, 1 })
+    {
+        const char* what = kind == 0 ? "sung melody" : "synth chords";
+        // Every factory preset in turn, one every 250 ms.
+        {
+            auto p = prepared (48000.0, block);
+            CrackleSource src;
+            src.kind = kind;
+            std::vector<float> in, out;
+            int program = 0;
+            for (int b = 0; b < blocks; ++b)
+            {
+                if (b % 47 == 0) p->setCurrentProgram (program++ % p->getNumPrograms());
+                juce::AudioBuffer<float> buf (2, block);
+                for (int s = 0; s < block; ++s) { const float x = src.next(); buf.setSample (0, s, x); buf.setSample (1, s, x); in.push_back (x); }
+                juce::MidiBuffer midi;
+                p->processBlock (buf, midi);
+                out.insert (out.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+            }
+            const double hiIn = highBandDb (in, 24000), hiOut = highBandDb (out, 24000);
+            // 1.1.1: -65.0 dB (melody) and -75.8 dB (chords). Some presets sing an octave or two up,
+            // so a little real high band remains.
+            if (std::getenv ("SIREN_VERBOSE")) std::printf ("    %s presets %.1f / %.1f\n", what, hiOut, hiIn);
+            CHECK (hiOut < (kind == 0 ? -66.5 : -79.0), "%s, presets cycling: no crackle (high band %.1f dB, input %.1f dB)", what, hiOut, hiIn);
+        }
+        // MIDI Chord and MIDI Notes: notes added and removed every 300 ms.
+        for (int follow : { 2, 3 })
+        {
+            auto p = prepared (48000.0, block);
+            setPlain (*p, P::follow, (float) follow);
+            setPlain (*p, P::voices, 3.0f);
+            pumpMessages (30);
+            CrackleSource src;
+            src.kind = kind;
+            std::vector<float> in, out;
+            const std::vector<std::vector<int>> sets { { 65 }, { 65, 69 }, { 65, 69, 72 }, { 69, 72 }, { 57, 65 }, {},
+                                                       { 60, 64, 67, 71 }, { 64 }, {}, { 55, 59, 62 } };
+            std::vector<int> held;
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b % 56 == 0)
+                {
+                    const auto& next = sets[(size_t) ((b / 56) % (int) sets.size())];
+                    for (int nn : held) midi.addEvent (juce::MidiMessage::noteOff (1, nn), 17);
+                    for (int nn : next) midi.addEvent (juce::MidiMessage::noteOn (1, nn, 0.8f), 17);
+                    held = next;
+                }
+                juce::AudioBuffer<float> buf (2, block);
+                for (int s = 0; s < block; ++s) { const float x = src.next(); buf.setSample (0, s, x); buf.setSample (1, s, x); in.push_back (x); }
+                p->processBlock (buf, midi);
+                out.insert (out.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+            }
+            const double hiIn = highBandDb (in, 24000), hiOut = highBandDb (out, 24000);
+            // 1.1.1 over chords: -69 dB against a -93 dB input.
+            if (std::getenv ("SIREN_VERBOSE")) std::printf ("    %s midi%d %.1f / %.1f\n", what, follow, hiOut, hiIn);
+            CHECK (hiOut < hiIn + 6.0, "%s, %s, notes added and removed: no crackle (high band %.1f dB, input %.1f dB)",
+                   what, follow == 2 ? "MIDI Chord" : "MIDI Notes", hiOut, hiIn);
+        }
+    }
+}
+
 void dumpPresets (const juce::File& folder)
 {
     folder.createDirectory();
@@ -1451,6 +1585,7 @@ int main()
     testPresets();
     testMixLock();
     testSoundChangesAreSeamless();
+    testNoCrackle();
     testCompareAndMorph();
     testMidiLearn();
     testRipple();

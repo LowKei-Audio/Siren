@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Siren VERSION 1.1.1 LANGUAGES C CXX)
+project(Siren VERSION 1.1.2 LANGUAGES C CXX)
 
 # Product identity, shared by the plug-in and the plug-in tests (so the tests check the real values).
 set(SIREN_PRODUCT_NAME "Siren")

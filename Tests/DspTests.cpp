@@ -1324,6 +1324,186 @@ void testLinkDrivesEngine()
 }
 } // namespace
 
+
+// ------------------------------------------------------------------------------------ 1.1.2
+/** Synth chords (band-limited, under 5.5 kHz): each note fades in and out on its own, so notes
+    are added to and removed from the chord all the time, as when Siren is on an instrument or
+    a sample instead of a solo vocal. */
+struct ChordSynth
+{
+    struct Note { double on, off; int midi; double env = 0.0; std::array<double, 3> ph { 0.0, 0.31, 0.67 }; };
+    std::vector<Note> notes { { 0, 1.6, 62 }, { 0.4, 2.4, 66 }, { 0.8, 3.2, 69 }, { 2.0, 4.4, 74 },
+                              { 3.6, 6.0, 60 }, { 4.0, 7.0, 64 }, { 4.8, 7.5, 67 }, { 5.6, 8.0, 71 } };
+    double t = 0.0;
+    float next()
+    {
+        double y = 0.0;
+        for (auto& n : notes)
+        {
+            const bool held = t >= n.on && t < n.off;
+            n.env += ((held ? 1.0 : 0.0) - n.env) * (held ? 0.004 : 0.0015);
+            if (n.env < 1.0e-5) continue;
+            for (int v = 0; v < 3; ++v)   // three slightly detuned saws
+            {
+                const double f = midiHz (n.midi + 0.1 * (v - 1));
+                n.ph[(size_t) v] += f / kSr;
+                n.ph[(size_t) v] -= std::floor (n.ph[(size_t) v]);
+                for (int h = 1; h * f < 5500.0; ++h) y += 0.06 * n.env * std::sin (kTwoPiD * h * n.ph[(size_t) v]) / h;
+            }
+        }
+        t += 1.0 / kSr;
+        return (float) y;
+    }
+};
+
+/** A supersaw lead line with glides and gaps (band-limited, under 5.5 kHz). */
+struct LeadSynth
+{
+    std::vector<std::pair<double, double>> seq { { 0, 62 }, { 0.6, 64 }, { 1.2, 66 }, { 1.8, -1 }, { 2.0, 69 }, { 2.7, 67 }, { 3.3, 62 },
+                                                 { 3.9, -1 }, { 4.1, 74 }, { 4.8, 71 }, { 5.5, 69 }, { 6.2, -1 }, { 6.4, 62 } };
+    double t = 0.0, cur = 62.0, env = 0.0;
+    std::array<double, 3> ph { 0.0, 0.3, 0.6 };
+    float next()
+    {
+        double want = -1.0;
+        for (const auto& s : seq) if (t >= s.first) want = s.second;
+        const double target = want < 0.0 ? 0.0 : 1.0;
+        env += (target - env) * (target > env ? 0.003 : 0.0008);
+        if (want >= 0.0) cur += (want - cur) * 0.004;
+        double y = 0.0;
+        for (int v = 0; v < 3; ++v)
+        {
+            const double f = midiHz (cur + 0.12 * (v - 1) + 0.1 * std::sin (kTwoPiD * 5.0 * t));
+            ph[(size_t) v] += f / kSr;
+            ph[(size_t) v] -= std::floor (ph[(size_t) v]);
+            for (int h = 1; h * f < 5500.0; ++h) y += std::sin (kTwoPiD * h * ph[(size_t) v]) / h;
+        }
+        t += 1.0 / kSr;
+        return (float) (0.12 * env * y);
+    }
+};
+
+/** Crackle meter: energy above 12 kHz relative to the whole signal (dB). The sources stop at
+    5.5 kHz and these voices shift by less than an octave, so a clean stack stays near the
+    input's own floor; a click or a grain cut part-way through its window is broadband. */
+double highBandDb (const std::vector<float>& x, size_t from)
+{
+    std::array<Svf, 4> hp;
+    for (auto& f : hp) { f.prepare (kSr); f.set (12000.0f, 0.7071f); }
+    double hi = 0.0, all = 0.0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        float y = x[i];
+        for (auto& f : hp) y = f.process (y).high;
+        if (i < from) continue;
+        hi += (double) y * y;
+        all += (double) x[i] * x[i];
+    }
+    return 10.0 * std::log10 (hi / (all + 1.0e-20) + 1.0e-20);
+}
+
+/** Chop meter: 2.5 ms frames where the output falls under half its local level while the
+    input holds its own (the harmonies gating on and off). */
+int chops (const std::vector<float>& in, const std::vector<float>& out, size_t from)
+{
+    constexpr int F = 120;
+    std::vector<double> a, b;
+    for (size_t i = from; i + F < in.size() && i + F < out.size(); i += F)
+    {
+        double x = 0.0, y = 0.0;
+        for (int k = 0; k < F; ++k) { x += (double) in[i + (size_t) k] * in[i + (size_t) k]; y += (double) out[i + (size_t) k] * out[i + (size_t) k]; }
+        a.push_back (std::sqrt (x / F));
+        b.push_back (std::sqrt (y / F));
+    }
+    int count = 0;
+    for (size_t k = 10; k + 10 < a.size(); ++k)
+    {
+        std::array<double, 21> wa {}, wb {};
+        std::copy (a.begin() + (long) k - 10, a.begin() + (long) k + 11, wa.begin());
+        std::copy (b.begin() + (long) k - 10, b.begin() + (long) k + 11, wb.begin());
+        std::nth_element (wa.begin(), wa.begin() + 10, wa.end());
+        std::nth_element (wb.begin(), wb.begin() + 10, wb.end());
+        if (a[k] > 0.8 * wa[10] && a[k] > 1.0e-3 && b[k] < 0.5 * wb[10]) ++count;
+    }
+    return count;
+}
+
+void testNoCrackle()
+{
+    section ("1.1.2: no crackle on chords, a lead sample, or notes added and removed");
+    auto stackOnly = [] (Follow f)
+    {
+        EngineParams p;
+        p.mix = 1.0f;          // the stack alone: nothing hides an artefact
+        p.heatShield = false;
+        p.follow = f;
+        p.key = 3;             // D major (Key mode)
+        p.voices = 3;
+        return p;
+    };
+    auto render = [] (EngineParams p, const std::function<float()>& src, std::vector<float>& in,
+                      const std::function<void (SirenEngine&, int)>& each = nullptr)
+    {
+        auto e = engineFor (p);
+        in.clear();
+        const auto o = runEngine (*e, (int) (8.0 * kSr), [&] { const float v = src(); in.push_back (v); return v; }, nullptr, 256, {}, each);
+        const int lat = e->getLatencySamples();
+        std::vector<float> delayed (in.size(), 0.0f);
+        for (size_t i = (size_t) lat; i < in.size(); ++i) delayed[i] = in[i - (size_t) lat];
+        in = delayed;
+        return mono (o);
+    };
+    const size_t from = (size_t) (0.5 * kSr);
+
+    // Chords with notes coming and going (Siren on an instrument or a sample). Before 1.1.2 the
+    // period jumps cut grains part-way through their window (-55 dB of crackle against a -93 dB
+    // input) and the voicing flickered, gating the harmonies (153 chops).
+    {
+        ChordSynth c;
+        std::vector<float> in;
+        const auto out = render (stackOnly (Follow::Key), [&] { return c.next(); }, in);
+        const double hiIn = highBandDb (in, from), hiOut = highBandDb (out, from);
+        CHECK (hiOut < hiIn + 6.0, "chords in Key mode: no crackle (high band %.1f dB, input %.1f dB)", hiOut, hiIn);
+        const int ch = chops (in, out, from);
+        CHECK (ch < 100, "chords in Key mode: the harmonies hold through the detector's dropouts (%d chops)", ch);
+    }
+    // A supersaw lead with glides and gaps (before: 7 dB over the input).
+    {
+        LeadSynth l;
+        std::vector<float> in;
+        const auto out = render (stackOnly (Follow::Key), [&] { return l.next(); }, in);
+        const double hiIn = highBandDb (in, from), hiOut = highBandDb (out, from);
+        CHECK (hiOut < hiIn + 2.0, "lead sample: no crackle (high band %.1f dB, input %.1f dB)", hiOut, hiIn);
+    }
+    // MIDI Notes and MIDI Chord: notes added and removed every 300 ms, over chords and over a
+    // sung note. A voice that enters starts from the bottom of its first grain's window.
+    const std::vector<std::vector<int>> sets { { 65 }, { 65, 69 }, { 65, 69, 72 }, { 69, 72 }, { 57, 65 }, {},
+                                               { 60, 64, 67, 71 }, { 64 }, {}, { 55, 59, 62 } };
+    auto play = [&] (SirenEngine& e, int i)
+    {
+        const int k = (i / 14336) % (int) sets.size();   // every ~300 ms
+        if (i % 14336 < 256) e.setHeldNotes (sets[(size_t) k].data(), (int) sets[(size_t) k].size());
+    };
+    for (auto f : { Follow::MidiNotes, Follow::MidiChord })
+    {
+        const char* name = f == Follow::MidiNotes ? "MIDI Notes" : "MIDI Chord";
+        {
+            ChordSynth c;
+            std::vector<float> in;
+            const auto out = render (stackOnly (f), [&] { return c.next(); }, in, play);
+            const double hiIn = highBandDb (in, from), hiOut = highBandDb (out, from);
+            CHECK (hiOut < hiIn + 6.0, "%s over chords, notes added and removed: no crackle (%.1f dB, input %.1f dB)", name, hiOut, hiIn);
+        }
+        {
+            Singer s ([] (double) { return 62.0; });
+            std::vector<float> in;
+            const auto out = render (stackOnly (f), [&] { return s.next(); }, in, play);
+            CHECK (std::all_of (out.begin(), out.end(), [] (float v) { return std::isfinite (v) && std::abs (v) < 2.0f; }),
+                   "%s over a sung note, notes added and removed: contained", name);
+        }
+    }
+}
+
 int main()
 {
     testTheory();
@@ -1341,6 +1521,7 @@ int main()
     testSampleRates();
     testTonalityGate();
     testDrumsOnlySidechain();
+    testNoCrackle();
     testLinkBasics();
     testLinkJitterAndWrap();
 #if ! defined(_WIN32)

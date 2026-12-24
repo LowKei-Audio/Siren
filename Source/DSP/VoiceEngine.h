@@ -170,7 +170,11 @@ private:
 
     std::array<TrackEntry, kTrackSize> track {};
     std::int64_t lastTrackK = -1;
-    float lastVoicedPeriod = 240.0f;
+    float lastVoicedPeriod = 240.0f, lastVoicedPitch = 0.0f, lastVoicedLevel = 0.0f;
+    std::int64_t lastVoicedAt = -1, bridgeSamples = 1440;
+    static constexpr float kBridgeMs = 50.0f;
+    static constexpr float kMinRiseMs = 1.5f;
+    float minRise = 72.0f;
 
     std::array<Mark, kMarks> marks {};
     int markCount = 0;

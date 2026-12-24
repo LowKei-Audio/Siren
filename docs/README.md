@@ -8,7 +8,7 @@ Siren runs as VST3 and CLAP in any Windows DAW (Serato Studio, FL Studio, Ableto
 
 ## Installing
 
-1. Run `Siren-1.1.1-Windows-Setup.exe`.
+1. Run `Siren-1.1.2-Windows-Setup.exe`.
 2. Pick **VST3 and CLAP plug-ins and standalone app** (the default) or **Plug-ins only**.
 3. Rescan plug-ins in your DAW. **Siren** and **Siren Link** are listed under the vendor **LowKei Audio**.
 
@@ -212,4 +212,5 @@ Drop a **vocal** file on the left half of the window and a **beat** on the right
 | Harmonies flutter on a breathy take | Raise Sensitivity, or pick the right Range |
 | Siren or Siren Link is not listed in Serato Studio | Setup > **Plugins**: enable **Default VST3 Folder** and click **Scan** |
 | The screen says "Drums only" | The sidechain or Siren Link hears a part with no notes (a drum kit). Move Siren Link (or the sidechain) to the deck or track that plays the chords. |
+| Crackle or clicks on an instrument or a sample, when notes are added or removed, or while changing presets (1.1.1 and earlier) | Fixed in 1.1.2. Update to 1.1.2. |
 | Harmonies sound slightly out of tune with a beat on the sidechain (1.1.0 and earlier) | Fixed in 1.1.1: Siren no longer takes a tuning from drums. Update to 1.1.1. |
