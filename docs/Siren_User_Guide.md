@@ -1,0 +1,226 @@
+# Siren User Guide
+
+**Vocal harmonizer by LowKei Audio.** The harmonizer that listens to the beat.
+
+Siren turns one vocal into a stack: up to four harmony voices, two natural doubles and a haunted "siren" voice. It is the harmonizer that **listens to the beat**. Put **Siren Link** on your instrumental (or route it into Siren's sidechain) and the harmonies follow the chord under every word. You never set a key or program a chord track.
+
+Siren runs as VST3 and CLAP in any Windows DAW (Serato Studio, FL Studio, Ableton Live, Bitwig, Reaper and others), and as a standalone app.
+
+| | |
+|---|---|
+| Version | 1.1.1 |
+| Formats | VST3, CLAP and standalone app |
+| System | Windows, 64-bit |
+| Factory presets | 31 |
+| Latency | 15 ms (Studio) or 3 ms (Live) |
+| Sidechain input | Yes (optional) |
+
+## Install
+
+1. Close your DAW and run **Siren-1.1.1-Windows-Setup.exe**.
+2. Choose the plugins with the standalone app, or the plugins only.
+3. Open your DAW and rescan your plugins. Siren is listed under **LowKei Audio**.
+
+Windows may show a SmartScreen notice the first time. Choose **More info > Run anyway**.
+
+| Item | Location |
+|---|---|
+| VST3 | `Siren.vst3` and `Siren Link.vst3` in `C:\Program Files\Common Files\VST3` |
+| CLAP | `Siren.clap` in `C:\Program Files\Common Files\CLAP` |
+| Standalone app (optional) | `C:\Program Files\LowKei\Siren` |
+
+To update, run the newer installer over the old version. To remove Siren, open **Windows Settings > Apps > Installed apps**.
+
+### Add Siren to your DAW
+
+| DAW | Steps |
+|---|---|
+| **FL Studio** | Options > **Manage plugins** > **Find installed plugins**. Then add Siren to a mixer insert slot. VST3 and CLAP both work; use one format per project. |
+| **Serato Studio** | Setup (cog icon) > **Plugins**. Turn on **Default VST Folder** and click **Scan**. Show the FX panel for a deck or track, then drag Siren onto an FX slot. Serato Studio uses the VST3. |
+| **Ableton Live** | Options > Preferences > **Plug-Ins**. Turn on **Use VST3 Plug-In System Folders** and click **Rescan**. |
+| **Reaper, Bitwig Studio** | Rescan in the plugin settings. VST3 and CLAP both work. |
+
+The installer also adds **Siren Link**, a small helper you place on the beat. See the Quick start.
+
+
+## Quick start
+
+![Easy view](images/guide-easy.jpg)
+
+1. Put Siren on your **vocal** track (an insert).
+2. Give Siren the **beat**: put **Siren Link** on the beat's track (any DAW, no routing), or route the beat into Siren's sidechain (see below). The chord ribbon under the display shows the chord Siren hears.
+3. Pick an **Arrangement** (Thirds Up is the default) and how many **Voices** sing.
+4. Sing, or play the vocal. Every voice Siren adds lights up on the **Siren Song** display.
+5. Add **Double** for width, **Siren** for the haunted layer, and set **Mix** (50% = the full vocal plus the full stack).
+
+### Siren Link: the beat without routing
+
+**Siren Link** is a small companion plugin, installed with Siren. Load it on the track that plays the chords: the full beat, or the part with the keys, the chord sample or the bass. Drums alone have no notes to follow. The beat passes through untouched, with no delay, and every Siren in the session hears it.
+
+- Both use **Link channel 1** unless you change it. For a second beat in the same session, set that Siren Link and its Sirens to another channel (Siren: **Settings > Beat Link**; Siren Link: its channel buttons).
+- Siren Link's screen shows whether it is sending, how many Sirens are listening, the beat's level and the chord it hears.
+- **OFF** stops sharing that beat without removing Siren Link. Two decks in a transition: switch the one going out to Off, and the other Siren Link takes over the channel.
+- Siren's chord screen says **Beat from Siren Link 1** while it follows it.
+- If the beat is also routed into Siren's sidechain, the sidechain comes first while it plays. Siren Link takes over after one second of silence on the sidechain, or at once if the sidechain carries drums only.
+- Do not put Siren Link on the **master**: it would hear the vocal and Siren's own harmonies.
+
+### Routing the beat into the sidechain
+
+| DAW | How |
+|---|---|
+| FL Studio | Route the beat's mixer track to the vocal's track with **Sidechain to this track**. Then, in Siren's wrapper (cog > **Processing**), set the sidechain input to that track. |
+| Ableton Live | Show Siren's device I/O (the triangle in the title bar). Set **Sidechain** to the beat's track. |
+| Reaper | On the vocal track, open the plugin pin connector and send a second track (the beat) to inputs 3/4. |
+
+With **no beat** (no sidechain and no Siren Link), Beat mode still works: Siren uses the key it hears in the vocal. The ribbon tells you this.
+
+**Drums only.** A beat with no notes (a drum kit alone) has no chords to follow. Siren notices this, follows the key it hears in the vocal instead, and the chord screen says **Drums only**. Give Siren the part that plays the chords.
+
+### Serato Studio
+
+In Serato Studio, plugins go in the **FX slots** of a track: an **Audio Track**, a **Sample**, **Drum**, **Instrument** or **Plugin Deck**, or the **Master** track (select it, then **Show FX Panel**).
+
+1. Put **Siren** in an FX slot of what you want harmonized: the vocal's Audio Track, or an Instrument or Sample Deck. Set Follow to **Beat**.
+2. Put **Siren Link** in an FX slot of the deck or Audio Track that plays the **chords**: an Instrument Deck with keys or pads, a Sample Deck with a chord sample, or the Audio Track with the full beat. Not the Drum Deck alone, and not the Master track.
+3. Press play. Siren follows the chords, and the chord screen says **Beat from Siren Link 1**.
+
+If you route a deck into Siren's sidechain instead, choose the deck that plays the chords. With only the Drum Deck on the sidechain, Siren follows the vocal's key and the chord screen says **Drums only**.
+
+- The **Chord Map** needs Serato to report the song position to plugins. Settings > **Host readout** shows whether it does (*Play position from host*). Live chord-following works either way.
+- Without Siren Link, Beat mode follows the key it hears in the vocal. For an exact key from the first note, set **Key** (and **Scale**) in the Harmony panel.
+- Serato Studio sends no MIDI to effects, so **MIDI Chord** and **MIDI Notes** have nothing to follow there: use **Beat** or **Key**.
+- Settings > **Host readout** shows what Serato sends Siren, including a **Beat Link** line. **COPY REPORT** copies it for a support message.
+
+## The two views
+
+![Pro view](images/guide-pro.jpg)
+
+
+- **Easy:** Follow, Key, Scale, Voices, Tightness, Choir and Humanize; the Siren Song display; the chord ribbon; the Arrangement grid; and the stack controls (Stack, Double, Siren, Character, Width, Space, Haunt, Air, Glue and Mix).
+- **Pro:** every control, the four voice strips, the Chord Map lane around the playhead, and the meters.
+
+On the **Siren Song** display, height is pitch. The lead is the moon. Each harmony is a teal light at the pitch it really sings, placed by its pan and sized by its level. The doubles are pearls beside the moon, and the Siren voice is a violet wisp in the mist above. **Click a harmony light to mute or unmute that voice.**
+
+The window follows your system's light or dark mode, and you can resize it from 50% to 200%.
+
+## Where the harmony comes from (Follow)
+
+| Follow | What the voices sing |
+|---|---|
+| **Beat** | The chord the beat plays right now. On a chord tone, each voice takes the nearest chord tone in its direction. On a passing note, each voice takes scale steps in the song's key. |
+| **Key** | Scale steps in a key: **Auto**, or a key and scale you set |
+| **MIDI Chord** | Like Beat, but the chord is the one you hold on MIDI (any channel) |
+| **MIDI Notes** | Each voice sings exactly one held note, lowest note first |
+| **Fixed** | Parallel: each voice sings its own **Shift** in semitones |
+
+### The Chord Map (Beat mode)
+
+Hearing a chord takes about a third of a second. On the **first** play of a song, Siren writes the chords it hears onto the song's timeline, at the bar and beat where they happen. From the **second** play on, it reads that map slightly ahead, so harmonies change exactly on the chord. Each pass votes, so one bad reading never spoils a chord that earlier passes confirmed. The map is saved with your session; presets never touch it.
+
+| Chord Map | Behaviour |
+|---|---|
+| Learn + Use (default) | Learns while playing, reads ahead where it knows the chord |
+| Live Only | Ignores the map (always reacts to what it hears) |
+| Locked | Uses the map but never changes it |
+
+Clear it from **Settings > Clear the Chord Map**, or with the **CLEAR** button in the Pro view.
+
+**Ear** sets how quickly Siren accepts a new live chord. **Fast** follows quick changes. **Steady** ignores melody notes in the beat.
+
+## The stack
+
+| Section | Controls |
+|---|---|
+| Harmony | Follow, Key, Scale, Arrangement, Voices (1 to 4), Tightness, Glide, Ear, Chord Map |
+| Voice 1 to 4 (Pro) | Interval (Arrangement: Custom), Shift (Fixed mode), Level, Pan, Formant, Mute |
+| Ensemble | Humanize, Choir, Character |
+| Double | Double (level), Detune, Delay, Spread |
+| Siren | Siren (level), Siren Pitch, Air, Drift, Space, Haunt |
+| Stack | Stack (level), Low Cut, Air, Glue, Width |
+| Singer & Output | Range, Sensitivity, Input, Output, Mix, Heat Shield |
+
+- **Tightness:** at 0 the harmonies keep every scoop and vibrato of the singer. At 100% they sit exactly on the note (robotic).
+- **Glide:** how quickly a voice moves to a new note.
+- **Humanize:** each voice drifts a little in timing, pitch and level, like a real backing singer.
+- **Choir:** up to two extra copies of every harmony voice, spread around it.
+- **Character:** moves the formants of the whole stack. Lower is deeper and bigger; higher is younger and brighter. It does not change the pitch.
+- **Formant (per voice):** the same for one voice.
+- **Double:** two extra takes of the lead, one early and flat and one late and sharp, panned apart.
+- **Siren:** a voice above the lead (an octave by default) with lifted formants, singing into its own long, moving space called the **Veil**. **Haunt** sends the harmony stack into the Veil as well.
+- **Glue:** gentle compression on the stack, so it sits together behind the lead.
+- **Range and Sensitivity:** setup for the pitch tracker. Pick the singer's range; raise Sensitivity for breathy or quiet takes. Presets never change them.
+- **Input:** level into the voices. The dry vocal is untouched.
+- **Mix:** 0% = the dry vocal only; 50% = the full vocal plus the full stack; 100% = the stack only (for a harmony bus).
+
+### Arrangements
+
+| Arrangement | Voices 1 to 4 |
+|---|---|
+| Thirds Up | 3rd up, 5th up, octave up, 3rd down |
+| Thirds Down | 3rd down, 5th down, octave down, 3rd up |
+| Triad Stack | 3rd up, 5th up, 3rd down, octave down |
+| Power Fifths | 5th up, octave down, octave up, 4th down |
+| Octaves | octave up, octave down, 5th up, octave + 5th up |
+| Gospel Spread | 3rd up, 6th up, 4th down, octave down |
+| Open Choir | 5th down, 3rd up, 10th up, octave down |
+| Dark Low | octave down, 5th down, 3rd down, octave + 5th down |
+| Sky High | octave up, 10th up, 5th up, octave + 5th up |
+| Custom | each voice's own Interval |
+
+**Voices** keeps the first voices of the arrangement. For example, Voices 2 on Thirds Up is a third and a fifth above.
+
+## Presets, A/B and Ripple
+
+- **31 factory presets** in seven categories: Hooks, Ad-Libs, Doubles, Siren, Character, MIDI and Key. Save your own with **SAVE**; they are stored in `Documents\Siren Presets`.
+- **A/B:** two complete sounds. **COPY** copies the active slot to the other one, and **MORPH** blends between them.
+- **Ripple:** a new sound from every unlocked section. The arrow next to it locks the sections you want to keep.
+- **Mix Lock** (in the Settings menu): presets, A/B and Ripple keep your Mix. Use it on a harmony bus at 100%.
+- Presets change without a click: the output fades to your dry vocal, swaps, then fades the new sound back in.
+
+## Settings menu
+
+| Item | What it does |
+|---|---|
+| Visual intensity | How lively the display is (Calm by default) |
+| Latency | **Studio (15 ms):** the most accurate tracking. **Live (3 ms):** for singing through Siren while recording. |
+| Variation | Another take of the same humanize and drift |
+| Mix Lock | Presets keep the Mix |
+| Heat Shield | The output limiter (on by default) |
+| Beat Link | Which Siren Link channel Siren listens to: **Channel 1** (default) to **4**, or **Off** (sidechain only). Saved with the session; presets never change it. |
+| Clear the Chord Map | Forget the chords learned for this song |
+| MIDI | Clear all MIDI learn assignments; cancel MIDI learn |
+| Using Siren in Serato Studio | The Serato steps above, in short |
+| Host readout | What the host sends Siren (tempo, play position, MIDI, sidechain, Beat Link). **COPY REPORT** copies it. |
+
+**MIDI learn:** right-click any control, choose **MIDI Learn** and move a hardware knob. Double-click a control to reset it.
+
+## The standalone app
+
+Drop a **vocal** file on the left half of the window and a **beat** on the right half (or drop both at once). You can also use the **VOCAL** and **BEAT** players in the footer. The vocal plays as Siren's input. The beat plays into the sidechain, so Beat mode follows it, and you hear it too. Neither needs a DAW or a microphone.
+
+## Tips
+
+- **Rap and spoken ad-libs:** set Range to **Rap/Spoken**, use Thirds Down or Octave Down Ad-Lib, and keep Voices at 1 or 2.
+- **Hooks:** Triad Stack or Big Chorus Stack, Choir 40 to 60%, Double 30 to 45%, Width 140 to 170%.
+- **A beat with a lot of melody on top:** set Ear to **Steady**.
+- **A beat tuned off A440:** Siren measures the tuning and harmonizes to it. The ribbon shows the offset.
+- **Key changes:** the Chord Map and the key detection follow them. You do not need to split the vocal.
+- **Harmony bus:** Mix 100%, Mix Lock on, and the lead on its own track.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| The ribbon says "Put Siren Link on the beat, or route it into the sidechain" | Siren hears no beat. Load Siren Link on the beat's track, or route the beat into Siren's sidechain (see above). |
+| The screen says "No beat heard: following the vocal's key" | Nothing arrives from the sidechain or Siren Link. Load Siren Link on the beat (in Serato Studio, this is the way), check its channel matches Siren's (Settings > Beat Link), and press play. |
+| Siren Link says "No Siren listening yet" | Siren is on another channel, or set to Off. In Siren: Settings > **Beat Link** > the same channel. |
+| Siren Link says "used by another Siren Link" | Two Siren Links are on the same channel. Pick another channel on one of them (and on its Sirens). |
+| Siren Link says "Shared memory unavailable" | Windows refused the shared memory Siren Link uses (rare; security software can do this). Route the beat into the sidechain instead, and send us the Host readout. |
+| The screen says "No MIDI arriving" | The host sends Siren no MIDI. In FL Studio, add a **MIDI Out** channel and set its Port, then in Siren's wrapper (cog > **Settings**) set the MIDI Input port to the same number. Notes in MIDI Out's Piano roll then reach Siren. In Serato Studio use Beat or Key. |
+| Harmonies change a moment late | That is the first pass. The Chord Map makes the next pass exact (Chord Map: Learn + Use). |
+| Wrong chord on a busy beat | Set Ear to **Steady**. If one section stays wrong, clear the map and play it again, or use Key mode for that part. |
+| Harmonies flutter on a breathy take | Raise Sensitivity, or pick the right Range |
+| Siren or Siren Link is not listed in Serato Studio | Setup > **Plugins**: enable **Default VST3 Folder** and click **Scan** |
+| The screen says "Drums only" | The sidechain or Siren Link hears a part with no notes (a drum kit). Move Siren Link (or the sidechain) to the deck or track that plays the chords. |
+
+**Support:** LowKei Audio, lkshot.com

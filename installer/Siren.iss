@@ -42,6 +42,12 @@ Name: "vst3"; Description: "VST3 plug-ins: Siren and Siren Link (Serato Studio, 
 Name: "clap"; Description: "CLAP plug-ins: Siren and Siren Link (Bitwig Studio, Reaper, FL Studio)"; Types: full plugins custom
 Name: "standalone"; Description: "Standalone app with the vocal and beat players (no DAW needed)"; Types: full
 
+; Remove the README that earlier versions installed; the User Guide replaces it
+[InstallDelete]
+Type: files; Name: "{app}\README.pdf"
+Type: files; Name: "{app}\README.txt"
+Type: files; Name: "{group}\Siren README.lnk"
+
 [Files]
 Source: "{#Artefacts}\VST3\Siren.vst3\*"; DestDir: "{commoncf64}\VST3\Siren.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Artefacts}\CLAP\Siren.clap"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion
@@ -49,10 +55,10 @@ Source: "{#Artefacts}\CLAP\Siren.clap"; DestDir: "{commoncf64}\CLAP"; Components
 Source: "{#LinkArtefacts}\VST3\Siren Link.vst3\*"; DestDir: "{commoncf64}\VST3\Siren Link.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#LinkArtefacts}\CLAP\Siren Link.clap"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion
 Source: "{#Artefacts}\Standalone\Siren.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
-Source: "..\docs\README.pdf"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\docs\README.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\docs\Siren_User_Guide.pdf"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\Siren_User_Guide.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
 
 [Icons]
 Name: "{group}\Siren"; Filename: "{app}\Siren.exe"; Components: standalone
-Name: "{group}\Siren README"; Filename: "{app}\README.pdf"
+Name: "{group}\Siren User Guide"; Filename: "{app}\Siren_User_Guide.pdf"
 Name: "{group}\Uninstall Siren"; Filename: "{uninstallexe}"
