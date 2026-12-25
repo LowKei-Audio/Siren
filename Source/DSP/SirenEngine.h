@@ -28,6 +28,7 @@
 #include "TransportClock.h"
 #include "Veil.h"
 #include "VisualState.h"
+#include "Vocoder.h"
 #include "VoiceEngine.h"
 
 #include <atomic>
@@ -65,6 +66,23 @@ public:
     int getPulseStep() const noexcept { return pulseStepNow.load (std::memory_order_relaxed); }
     float getHoldAmount() const noexcept { return holdNow.load (std::memory_order_relaxed); }
     bool isThrowing() const noexcept { return throwNow.load (std::memory_order_relaxed); }
+
+    /** 1.3.0 MIDI out: the notes the harmonies (and the Undertone) sing, timed to the output
+        Siren plays them on (each event is delayed by the latency). Audio thread, after process():
+        `f (sampleOffset, note, velocity)` for each event due in that block; velocity 0 = note off. */
+    template <typename Fn>
+    void takeMidi (int numSamples, Fn&& f) noexcept
+    {
+        const std::int64_t end = blockStartAbs + numSamples;
+        while (midiTail != midiHead && midiRing[(size_t) midiTail].when < end)
+        {
+            const auto& e = midiRing[(size_t) midiTail];
+            f ((int) std::clamp<std::int64_t> (e.when - blockStartAbs, 0, numSamples - 1), (int) e.note, (int) e.vel);
+            midiTail = (midiTail + 1) % kMidiRing;
+        }
+    }
+    /** 1.3.0: the voice the Arp is playing now (-1: none), for the editor. */
+    int getArpVoice() const noexcept { return arpVoiceNow.load (std::memory_order_relaxed); }
 
     /** Voice latency (Live 3 ms or Studio 15 ms) + the Heat Shield lookahead. */
     int getLatencySamples() const noexcept { return voice.getLatency() + shield.getLatencySamples(); }
@@ -113,6 +131,21 @@ private:
     std::atomic<bool> throwRequested { false }, throwNow { false };
     std::atomic<int> pulseStepNow { -1 };
     std::atomic<float> holdNow { 0.0f };
+    // 1.3.0
+    Vocoder vocoder;
+    Smoother vocAmt;
+    std::array<float, kGrid> voc {};
+    std::atomic<int> arpVoiceNow { -1 };
+    struct MidiEvent { std::int64_t when = 0; std::uint8_t note = 0, vel = 0; };
+    static constexpr int kMidiRing = 512;
+    std::array<MidiEvent, kMidiRing> midiRing {};
+    int midiHead = 0, midiTail = 0;
+    std::array<int, kNumHarmonies + 1> midiSounding { -1, -1, -1, -1, -1 };   // harmonies and the Undertone
+    std::int64_t blockStartAbs = 0;
+    bool midiVoiced = false;
+    void pushMidi (std::int64_t when, int note, int vel) noexcept;
+    void updateMidi (const std::array<float, kPulseLanes>& gates, float holdAmount, int indexInBlock) noexcept;
+    void updateArpAndVocoder() noexcept;
     bool throwPending = false, wasVoiced = false;
     int throwAgo = 0;
     std::int64_t voicedRun = 0, unvoicedRun = 0;

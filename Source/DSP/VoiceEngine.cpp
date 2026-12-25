@@ -311,7 +311,9 @@ void VoiceEngine::control() noexcept
             v.targetLevel = std::max (0.0f, level);
             v.active = v.targetLevel > 0.0f;
             v.unvoiced = 0.0f;
-            setFormant (v, params.formantSemis[(size_t) h] + params.characterSemis + (c == 0 ? 0.0f : copySign * 0.4f));
+            float fs1 = params.formantSemis[(size_t) h] + params.characterSemis + (c == 0 ? 0.0f : copySign * 0.4f);
+            if (params.autoFormant > 0.0f) fs1 += params.autoFormantFor (offset[(size_t) h]);   // 1.3.0 (off: unchanged)
+            setFormant (v, fs1);
             setPan (v, params.pan[(size_t) h] + (c == 0 ? 0.0f : copySign * (0.2f + 0.35f * choir)));
 
         }
@@ -362,7 +364,9 @@ void VoiceEngine::control() noexcept
         v.targetLevel = std::max (0.0f, params.underLevel * underGate);
         v.active = v.targetLevel > 0.0f;
         v.unvoiced = 0.0f;
-        setFormant (v, params.underFormantSemis + params.characterSemis);
+        float fs1 = params.underFormantSemis + params.characterSemis;
+        if (params.autoFormant > 0.0f) fs1 += params.autoFormantFor (underOffset);   // 1.3.0
+        setFormant (v, fs1);
         setPan (v, 0.0f);
         view.underPitch = pitch + underOffset + params.tightness * corr;
         view.underLevel = params.underLevel * underGate;

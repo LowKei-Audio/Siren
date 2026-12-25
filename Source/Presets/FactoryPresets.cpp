@@ -23,7 +23,9 @@
 //   pulse_rate   0 1/8, 1 1/16, 2 1/16 T, 3 1/32
 //   throw_time   0 1/16, 1 1/8 T, 2 1/8, 3 1/8 D, 4 1/4, 5 1/4 D, 6 1/2;  throw_word 0 1/16, 1 1/8, 2 1/4
 //   pulse (last field) 0 Straight 8ths, 1 16th Stabs, 2 Offbeat Chops, 3 Trance Gate, 4 Call & Answer,
-//                5 Ladder, 6 Dotted Pump, 7 Swell
+//                5 Ladder, 6 Dotted Pump, 7 Swell, 8 Every Step, 9 Accent Arp (1.3.0)
+//   pulse_mode   0 Gate, 1 Arp;  arp_order 0 Up, 1 Down, 2 Up-Down, 3 Random, 4 Played
+//   voc_carrier  0 Saw, 1 Square, 2 Choir;  voc_bands 0 8, 1 16, 2 24, 3 32
 
 #include "PresetManager.h"
 #include "Params/ParameterIDs.h"
@@ -163,6 +165,32 @@ const std::vector<FactoryPreset>& factoryPresets()
         { "Motion", "Dub Echo Choir", {
             { "arrangement", 3 }, { "voices", 3 }, { "choir", 40 }, { "under_level", 35 }, { "throw_level", 60 },
             { "throw_time", 3 }, { "throw_feedback", 65 }, { "throw_tone", 30 }, { "throw_word", 2 }, { "siren_space", 9 } } },
+
+        // --- 1.3.0: Arp, Vocoder and Auto Formant. Appended after the 39 (hosts recall programs by index).
+        { "Arp", "Rising Arp", {
+            { "arrangement", 3 }, { "voices", 3 }, { "pulse_on", 1 }, { "pulse_mode", 1 }, { "arp_order", 0 }, { "pulse_rate", 1 },
+            { "arp_gate", 70 }, { "pulse_smooth", 3 }, { "choir", 20 }, { "stack_width", 140 } }, 8 },
+        { "Arp", "Cascade Down", {
+            { "arrangement", 1 }, { "voices", 4 }, { "pulse_on", 1 }, { "pulse_mode", 1 }, { "arp_order", 1 }, { "pulse_rate", 2 },
+            { "arp_gate", 60 }, { "pulse_smooth", 3 }, { "throw_level", 25 }, { "throw_time", 2 }, { "auto_formant", 40 } }, 8 },
+        { "Arp", "Random Sparkle", {
+            { "arrangement", 9 }, { "voices", 4 }, { "pulse_on", 1 }, { "pulse_mode", 1 }, { "arp_order", 3 }, { "pulse_rate", 1 },
+            { "arp_gate", 45 }, { "pulse_smooth", 2 }, { "siren_level", 20 }, { "siren_space", 8 }, { "stack_air", 4 } }, 9 },
+        { "Arp", "Up-Down Bounce", {
+            { "arrangement", 7 }, { "voices", 4 }, { "pulse_on", 1 }, { "pulse_mode", 1 }, { "arp_order", 2 }, { "pulse_rate", 0 },
+            { "arp_gate", 85 }, { "pulse_swing", 20 }, { "pulse_smooth", 5 }, { "throw_level", 30 }, { "throw_pingpong", 1 } }, 8 },
+        { "Vocoder", "Talkbox Lead", {
+            { "arrangement", 1 }, { "voices", 2 }, { "voc_level", 80 }, { "voc_carrier", 1 }, { "voc_bands", 1 }, { "voc_sibilance", 60 },
+            { "stack_level", 70 } } },
+        { "Vocoder", "Robot Choir", {
+            { "arrangement", 3 }, { "voices", 3 }, { "voc_level", 70 }, { "voc_carrier", 2 }, { "voc_bands", 0 }, { "choir", 30 },
+            { "auto_formant", 50 }, { "stack_width", 150 } } },
+        { "Vocoder", "Vocoder Chops", {
+            { "arrangement", 4 }, { "voices", 2 }, { "voc_level", 75 }, { "voc_carrier", 0 }, { "voc_bands", 2 }, { "pulse_on", 1 },
+            { "pulse_rate", 1 }, { "pulse_smooth", 3 }, { "stack_glue", 50 } }, 3 },
+        { "Hooks", "Natural Stack", {
+            { "arrangement", 6 }, { "voices", 4 }, { "auto_formant", 80 }, { "humanize", 55 }, { "choir", 30 }, { "double_level", 25 },
+            { "stack_glue", 40 } } },
     };
     return presets;
 }

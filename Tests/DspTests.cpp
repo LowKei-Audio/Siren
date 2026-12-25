@@ -28,6 +28,8 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <set>
+#include <tuple>
 #include <vector>
 
 #if ! defined(_WIN32)
@@ -1811,6 +1813,283 @@ void testDeepVibrato()
     }
 }
 
+// ------------------------------------------------------------------------------------ 1.3.0
+/** Share of energy above 1.5 kHz (a brightness measure: higher formants raise it). */
+double brightness (const std::vector<float>& x, size_t from, size_t len)
+{
+    Svf hp;
+    hp.prepare (kSr);
+    hp.set (1500.0f, 0.7071f);
+    double hi = 0.0, all = 0.0;
+    for (size_t i = from; i < from + len && i < x.size(); ++i)
+    {
+        const float h = hp.process (x[i]).high;
+        hi += (double) h * h;
+        all += (double) x[i] * x[i];
+    }
+    return all > 0.0 ? hi / all : 0.0;
+}
+
+/** Goertzel power of `hz` in x[from, from+len). */
+double tonePower (const std::vector<float>& x, double hz, size_t from, size_t len)
+{
+    const double w = kTwoPiD * hz / kSr, c = 2.0 * std::cos (w);
+    double s1 = 0.0, s2 = 0.0;
+    for (size_t i = from; i < from + len && i < x.size(); ++i)
+    {
+        const double w0 = 0.5 - 0.5 * std::cos (kTwoPiD * (double) (i - from) / (double) len);
+        const double s0 = w0 * x[i] + c * s1 - s2;
+        s2 = s1; s1 = s0;
+    }
+    return s1 * s1 + s2 * s2 - c * s1 * s2;
+}
+
+/** A low (C3) voice with broad formants: many harmonics under a smooth envelope, so a formant
+    shift moves the measured brightness steadily (a narrow-formant singer hits or misses peaks). */
+struct BroadSinger
+{
+    double phase = 0.0;
+    std::array<Svf, 3> f;
+    BroadSinger() { const float fc[3] = { 600.0f, 1300.0f, 2600.0f }; for (int k = 0; k < 3; ++k) { f[(size_t) k].prepare (kSr); f[(size_t) k].set (fc[k], 1.2f); } }
+    float next()
+    {
+        phase += midiHz (48.0) / kSr;
+        float pulse = 0.0f;
+        if (phase >= 1.0) { phase -= 1.0; pulse = 1.0f; }
+        const float g[3] = { 1.0f, 0.7f, 0.4f };
+        float y = 0.0f;
+        for (int k = 0; k < 3; ++k) y += g[k] * f[(size_t) k].process (pulse).band;
+        return 0.5f * y;
+    }
+};
+
+void testAutoFormant()
+{
+    section ("1.3.0 Auto Formant: voices above the lead lighter, below darker");
+    auto render = [] (int interval, float amount)
+    {
+        auto p = oneVoice (interval);
+        p.follow = Follow::Key; p.key = 1;
+        p.autoFormant = amount;
+        auto e = engineFor (p);
+        BroadSinger s;
+        return mono (runEngine (*e, (int) (2.0 * kSr), [&] { return s.next(); }));
+    };
+    const size_t from = (size_t) (1.0 * kSr), len = (size_t) (0.8 * kSr);
+    for (auto [iv, name, up] : { std::tuple<int, const char*, bool> { IvOctUp, "an octave up", true }, { IvOctDown, "an octave down", false } })
+    {
+        const auto off = render (iv, 0.0f), full = render (iv, 1.0f);
+        const double b0 = brightness (off, from, len), b1 = brightness (full, from, len);
+        const double h0 = pitchHz (off, from, 8192), h1 = pitchHz (full, from, 8192);
+        CHECK (up ? b1 > b0 * 1.05 : b1 < b0 / 1.05, "%s: %s at 100%% (bright share %.3f -> %.3f)", name, up ? "lighter" : "darker", b0, b1);
+        CHECK (std::abs (1200.0 * std::log2 (h1 / h0)) < 5.0, "%s: the pitch is unchanged (%.1f vs %.1f Hz)", name, h0, h1);
+    }
+    VoiceParams vp;
+    vp.autoFormant = 1.0f;
+    CHECK (std::abs (vp.autoFormantFor (12.0f) - 3.0f) < 1.0e-6f && std::abs (vp.autoFormantFor (-24.0f) + 6.0f) < 1.0e-6f
+           && vp.autoFormantFor (40.0f) == 6.0f, "a quarter of the interval, limited to +-6 semitones");
+    vp.autoFormant = 0.0f;
+    CHECK (vp.autoFormantFor (12.0f) == 0.0f, "0%%: no shift");
+}
+
+/** Three voices (a 3rd, a 5th and an octave up) over a C4 lead in C major, Pulse in Arp mode. */
+Out arpRender (int order, float gate, double seconds = 4.0, int block = 256)
+{
+    auto p = oneVoice (Iv3Up);
+    p.follow = Follow::Key; p.key = 1;
+    p.voices = 3;
+    p.voice[1] = p.voice[0]; p.voice[1].interval = IvOctUp;   // Voice 2 is the highest:
+    p.voice[2] = p.voice[0]; p.voice[2].interval = Iv5Up;     // Played order differs from Up
+    p.pulseOn = true;
+    p.pulseMode = 1;
+    p.arpOrder = order;
+    p.arpGate = gate;
+    p.pulseRate = 1;   // 1/16
+    p.pulseSmoothMs = 2.0f;
+    for (auto& lane : p.pulse.step) lane.fill (1.0f);
+    auto e = engineFor (p);
+    Singer s ([] (double) { return 60.0; });
+    TransportInfo t; t.isPlaying = true; t.hasPpq = true; t.bpm = 120.0;
+    return runEngine (*e, (int) (seconds * kSr), [&] { return s.next(); }, nullptr, block, t);
+}
+
+/** The note (MIDI, rounded) sung in the middle of each 1/16 step (120 BPM, 6000 samples). */
+std::vector<int> arpNotes (const std::vector<float>& x, int lat, int firstStep, int steps)
+{
+    std::vector<int> n;
+    for (int st = firstStep; st < firstStep + steps; ++st)
+    {
+        const double hz = pitchHz (x, (size_t) (st * 6000 + lat + 1300), 2400);
+        n.push_back (hz > 0.0 ? (int) std::lround (69.0 + 12.0 * std::log2 (hz / 440.0)) : -1);
+    }
+    return n;
+}
+
+void testArp()
+{
+    section ("1.3.0 Arp: one voice per step, in order, on the beat");
+    const int lat = engineFor (oneVoice (Iv3Up))->getLatencySamples();
+    auto str = [] (const std::vector<int>& v) { std::string s; for (int x : v) s += std::to_string (x) + " "; return s; };
+    auto expect = [&] (int order, const std::vector<int>& cycle, const char* name)
+    {
+        const auto got = arpNotes (mono (arpRender (order, 0.9f)), lat, 8, 12);
+        bool ok = true;
+        for (size_t i = 0; i < got.size(); ++i) ok &= got[i] == cycle[(size_t) (8 + i) % cycle.size()];
+        CHECK (ok, "%s: %s", name, str (got).c_str());
+    };
+    expect (0, { 64, 67, 72 }, "Up (E4 G4 C5)");
+    expect (1, { 72, 67, 64 }, "Down");
+    expect (2, { 64, 67, 72, 67 }, "Up-Down (no repeated ends)");
+    expect (4, { 64, 72, 67 }, "Played (Voice 1, 2, 3)");
+    {
+        const auto a = arpNotes (mono (arpRender (3, 0.9f)), lat, 8, 24), b = arpNotes (mono (arpRender (3, 0.9f, 4.0, 128)), lat, 8, 24);
+        bool noRepeat = true, valid = true;
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            valid &= a[i] == 64 || a[i] == 67 || a[i] == 72;
+            if (i > 0) noRepeat &= a[i] != a[i - 1];
+        }
+        CHECK (valid && noRepeat, "Random: chord tones, never the same twice in a row (%s)", str (a).c_str());
+        CHECK (a == b, "Random is repeatable (the same at another block size)");
+    }
+    {
+        const auto x = mono (arpRender (0, 0.5f));
+        double first = 0.0, second = 0.0;
+        for (int st = 8; st < 28; ++st)
+        {
+            first += rms (x, (size_t) (st * 6000 + lat + 600), 1800);
+            second += rms (x, (size_t) (st * 6000 + lat + 3600), 1800);
+        }
+        CHECK (second < 0.05 * first, "Gate 50%%: each note ends half-way through its step (%.4f vs %.4f)", second, first);
+    }
+}
+
+void testVocoder()
+{
+    section ("1.3.0 Vocoder: the chord, shaped by the voice");
+    auto render = [] (int carrier, int voices, float level = 1.0f, float formant = 0.0f, std::function<double (double)> note = nullptr)
+    {
+        auto p = oneVoice (Iv5Up);
+        p.follow = Follow::Key; p.key = 1;
+        p.voices = voices;
+        p.vocLevel = level;
+        p.vocCarrier = carrier;
+        p.vocFormant = formant;
+        p.vocSibilance = 0.0f;
+        auto e = engineFor (p);
+        Singer s (note ? note : [] (double) { return 60.0; });
+        return mono (runEngine (*e, (int) (2.5 * kSr), [&] { return s.next(); }));
+    };
+    const size_t from = (size_t) (1.0 * kSr), len = (size_t) (1.0 * kSr);
+    {
+        const auto x = render (0, 0);
+        const double hz = pitchHz (x, from, 8192);
+        CHECK (std::abs (centsBetween (hz, 60)) < 15.0, "no harmonies: it plays the lead (C4: %.1f Hz)", hz);
+        Singer s ([] (double) { return 60.0; });
+        std::vector<float> in ((size_t) (2.5 * kSr));
+        for (auto& v : in) v = s.next();
+        const double ratio = 20.0 * std::log10 (rms (x, from, len) / rms (in, from, len));
+        CHECK (std::abs (ratio) < 3.0, "at the voice's level (%+.1f dB)", ratio);
+    }
+    {
+        // A 5th up: the stack sings G4. The Vocoder adds the chord, C4 (the lead) and G4.
+        const auto off = render (0, 1, 0.0f), on = render (0, 1);
+        const double c4off = tonePower (off, midiHz (60), from, len), c4on = tonePower (on, midiHz (60), from, len);
+        const double fs4 = tonePower (on, midiHz (66), from, len), g4 = tonePower (on, midiHz (67), from, len);
+        CHECK (c4on > 30.0 * c4off, "with a 5th up it adds the lead's note (C4 +%.1f dB)", 10.0 * std::log10 (c4on / std::max (c4off, 1.0e-12)));
+        CHECK (g4 > 30.0 * fs4, "and the harmony's (G4 %.1f dB over F#4)", 10.0 * std::log10 (g4 / fs4));
+    }
+    for (int c = 1; c < Vocoder::kNumCarriers; ++c)
+    {
+        const auto x = render (c, 0);
+        bool finite = true;
+        for (float v : x) finite &= std::isfinite (v);
+        const double hz = pitchHz (x, from, 8192);
+        CHECK (finite && rms (x, from, len) > 0.01 && std::abs (centsBetween (hz, 60)) < 20.0, "%s carrier plays the note (rms %.3f, %.1f Hz)",
+               c == 1 ? "Square" : "Choir", rms (x, from, len), hz);
+    }
+    {
+        const auto down = render (0, 0, 1.0f, -6.0f), up = render (0, 0, 1.0f, 6.0f);
+        CHECK (brightness (up, from, len) > 1.2 * brightness (down, from, len), "Formant +6 is brighter than -6 (%.3f vs %.3f)",
+               brightness (up, from, len), brightness (down, from, len));
+    }
+    {
+        const auto x = render (0, 0, 1.0f, 0.0f, [] (double t) { return t < 1.0 ? 60.0 : -1.0; });
+        CHECK (rms (x, (size_t) (1.6 * kSr), (size_t) (0.5 * kSr)) < 1.0e-4, "silent when the voice stops (%.2g)", rms (x, (size_t) (1.6 * kSr), (size_t) (0.5 * kSr)));
+    }
+    {
+        // Every band count: finite, and roughly the same level.
+        double lo = 1e9, hi = 0.0;
+        for (int b = 0; b < Vocoder::kNumBandChoices; ++b)
+        {
+            auto p = oneVoice (Iv5Up);
+            p.follow = Follow::Key; p.key = 1; p.voices = 0; p.vocLevel = 1.0f; p.vocBands = b; p.vocSibilance = 0.0f;
+            auto e = engineFor (p);
+            Singer s ([] (double) { return 60.0; });
+            const auto x = mono (runEngine (*e, (int) (2.0 * kSr), [&] { return s.next(); }));
+            const double r = rms (x, from, (size_t) (0.8 * kSr));
+            lo = std::min (lo, r); hi = std::max (hi, r);
+        }
+        CHECK (hi < 2.0 * lo, "8 to 32 bands: within 6 dB of each other (%.3f to %.3f)", lo, hi);
+    }
+}
+
+void testMidiOut()
+{
+    section ("1.3.0 MIDI out: the notes the harmonies sing, with the audio");
+    struct Ev { std::int64_t at; int note, vel; };
+    auto run = [] (bool on, bool pulse)
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Key; p.key = 1;
+        p.voices = 2;
+        p.voice[1] = p.voice[0]; p.voice[1].interval = Iv5Up;
+        p.midiOut = on;
+        if (pulse) { p.pulseOn = true; p.pulse = pulsePreset (0); }
+        auto e = engineFor (p);
+        Singer s ([] (double t) { return t < 1.5 ? 60.0 : -1.0; });
+        std::vector<Ev> ev;
+        TransportInfo t; t.isPlaying = true; t.hasPpq = true; t.bpm = 120.0;
+        const int n = (int) (2.5 * kSr), block = 256;
+        std::vector<float> l ((size_t) n), r ((size_t) n);
+        for (int i = 0; i < n; ++i) l[(size_t) i] = r[(size_t) i] = s.next();
+        for (int i = 0; i < n; i += block)
+        {
+            const int m = std::min (block, n - i);
+            e->process (l.data() + i, r.data() + i, m, t);
+            e->takeMidi (m, [&] (int off, int note, int vel) { ev.push_back ({ (std::int64_t) (i + off), note, vel }); });
+            t.ppqAtBlockStart += m * t.bpm / 60.0 / kSr;
+        }
+        return std::make_pair (ev, mono ({ l, r }));
+    };
+    {
+        const auto [ev, audio] = run (false, false);
+        CHECK (ev.empty(), "off: no MIDI (%d events)", (int) ev.size());
+    }
+    {
+        const auto [ev, audio] = run (true, false);
+        std::set<int> ons;
+        int offs = 0;
+        std::int64_t firstOn = -1;
+        for (const auto& x : ev) { if (x.vel > 0) { ons.insert (x.note); if (firstOn < 0) firstOn = x.at; } else ++offs; }
+        CHECK (ons == std::set<int> ({ 64, 67 }), "on: E4 and G4 over a C4 lead (%d notes)", (int) ons.size());
+        int heard = -1;   // where the harmonies start in the audio
+        for (size_t i = 0; i < audio.size() && heard < 0; ++i) if (std::abs (audio[i]) > 0.01f) heard = (int) i;
+        CHECK (firstOn >= 0 && std::abs ((int) firstOn - heard) < (int) (0.03 * kSr), "with the audio (note %lld, audio %d samples)",
+               (long long) firstOn, heard);
+        int sounding = 0;
+        for (const auto& x : ev) sounding += x.vel > 0 ? 1 : -1;
+        CHECK (sounding == 0 && offs >= 2, "every note ends when the voice stops (%d left)", sounding);
+    }
+    {
+        const auto [ev, audio] = run (true, true);
+        int ons = 0;
+        for (const auto& x : ev) ons += x.vel > 0;
+        // 1.5 s of singing at 120 BPM is 6 eighth notes: each voice starts a note on each open step.
+        CHECK (ons >= 2 * 5 && ons <= 2 * 7, "with Pulse each open step is a note (%d note-ons)", ons);
+    }
+}
+
 int main()
 {
     testTheory();
@@ -1835,6 +2114,10 @@ int main()
     testThrows();
     testPerVoiceOutputs();
     testDeepVibrato();
+    testAutoFormant();
+    testArp();
+    testVocoder();
+    testMidiOut();
     testLinkBasics();
     testLinkJitterAndWrap();
 #if ! defined(_WIN32)

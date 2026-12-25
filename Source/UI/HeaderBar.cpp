@@ -1,6 +1,7 @@
 #include "HeaderBar.h"
 #include "PluginProcessor.h"
 #include "Params/ParameterIDs.h"
+#include "PresetBrowser.h"
 
 namespace siren::ui
 {
@@ -12,8 +13,18 @@ juce::String HeaderBar::aboutText()
 HeaderBar::HeaderBar (SirenProcessor& p, ParamContext& c, const Telemetry& t) : proc (p), ctx (c), tm (t)
 {
     for (auto* b : { &prevButton, &nextButton, &presetName, &saveButton, &slotA, &slotB, &copyButton,
-                     &rippleButton, &locksButton, &easyButton, &proButton, &settingsButton })
+                     &rippleButton, &locksButton, &easyButton, &proButton, &settingsButton, &undoButton, &redoButton })
         addAndMakeVisible (b);
+
+    // 1.3.0 Undo / Redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y in the editor).
+    undoButton.setButtonText (juce::String::fromUTF8 ("\xe2\x86\xb6"));   // anticlockwise arrow
+    redoButton.setButtonText (juce::String::fromUTF8 ("\xe2\x86\xb7"));   // clockwise arrow
+    undoButton.setTitle ("Undo");
+    redoButton.setTitle ("Redo");
+    undoButton.setTooltip ("Undo (Ctrl+Z)");
+    redoButton.setTooltip ("Redo (Ctrl+Shift+Z)");
+    undoButton.onClick = [this] { proc.undo(); refresh(); };
+    redoButton.onClick = [this] { proc.redo(); refresh(); };
 
     rippleButton.setTooltip ("Ripple: a new sound from every unlocked section, within musical ranges");
     locksButton.setTooltip ("Lock sections so Ripple leaves them alone");
@@ -50,6 +61,8 @@ HeaderBar::HeaderBar (SirenProcessor& p, ParamContext& c, const Telemetry& t) : 
     morph.setTooltip ("Morph between sound A and sound B");
     morph.setTitle ("Morph A to B");
     morph.onValueChange = [this] { proc.morph ((float) morph.getValue()); };
+    morph.onDragStart = [this] { proc.beginUndoStep(); };   // 1.3.0: one morph move is one Undo step
+    morph.onDragEnd = [this] { proc.endUndoStep(); };
     addAndMakeVisible (morph);
 
     easyButton.setTooltip ("Easy view: the essential controls");
@@ -73,13 +86,19 @@ void HeaderBar::refresh()
     for (int g = 0; g < SirenProcessor::kNumGroups; ++g) locked += proc.isGroupLocked (g) ? 1 : 0;
     locksButton.setButtonText (locked > 0 ? juce::String (locked) : juce::String::fromUTF8 ("\xe2\x96\xbe"));   // count of locks, or a down triangle
     proButton.setToggleState (proc.isProMode(), juce::dontSendNotification);
+    if (proc.getUndoGeneration() != lastUndoGeneration || undoButton.isEnabled() != proc.canUndo())
+    {
+        lastUndoGeneration = proc.getUndoGeneration();
+        undoButton.setEnabled (proc.canUndo());
+        redoButton.setEnabled (proc.canRedo());
+    }
     repaint (meterArea.toNearestInt().expanded (2));
 }
 
 void HeaderBar::resized()
 {
     auto r = getLocalBounds().reduced (10, 11);
-    logoArea = r.removeFromLeft (256).toFloat();   // room for BREAKWATER and its subtitle
+    logoArea = r.removeFromLeft (238).toFloat();   // room for SIREN and its subtitle
 
     meterArea = r.removeFromRight (160).toFloat();
     r.removeFromRight (12);
@@ -94,11 +113,14 @@ void HeaderBar::resized()
 
     copyButton.setBounds (r.removeFromRight (52));
     r.removeFromRight (4);
-    morph.setBounds (r.removeFromRight (96));
+    morph.setBounds (r.removeFromRight (76));
     r.removeFromRight (4);
     slotB.setBounds (r.removeFromRight (28));
     slotA.setBounds (r.removeFromRight (28));
-    r.removeFromRight (12);
+    r.removeFromRight (10);
+    redoButton.setBounds (r.removeFromRight (28));
+    undoButton.setBounds (r.removeFromRight (28));
+    r.removeFromRight (10);
 
     prevButton.setBounds (r.removeFromLeft (28));
     saveButton.setBounds (r.removeFromRight (56));
@@ -172,45 +194,12 @@ void HeaderBar::stepPreset (int delta)
 
 void HeaderBar::showPresetMenu()
 {
-    auto& presets = proc.getPresets();
-    juce::PopupMenu menu;
-    std::map<juce::String, juce::PopupMenu> categories;
-    juce::StringArray order;
-    const auto& all = factoryPresets();
-    for (int i = 0; i < (int) all.size(); ++i)
-    {
-        const auto& fp = all[(size_t) i];
-        const bool ticked = presets.currentFactoryIndex() == i;
-        if (fp.category.isEmpty()) { menu.addItem (1 + i, fp.name, true, ticked); continue; }
-        if (! order.contains (fp.category)) order.add (fp.category);
-        categories[fp.category].addItem (1 + i, fp.name, true, ticked);
-    }
-    for (const auto& c : order) menu.addSubMenu (c, categories[c]);
-
-    const auto user = presets.userPresets();
-    juce::PopupMenu userMenu;
-    for (int i = 0; i < user.size(); ++i) userMenu.addItem (1000 + i, user[i].getFileNameWithoutExtension());
-    menu.addSeparator();
-    menu.addSubMenu ("User presets", userMenu, ! user.isEmpty());
-    menu.addItem (2000, "Save preset...");
-    menu.addItem (2001, "Open preset folder");
-
+    auto browser = std::make_unique<PresetBrowser> (proc);
     juce::Component::SafePointer<HeaderBar> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetName), [safe, user] (int r)
-    {
-        if (safe == nullptr || r == 0) return;
-        auto& self = *safe;
-        if (r >= 1 && r < 1000) self.proc.setCurrentProgram (r - 1);
-        else if (r >= 1000 && r < 2000) self.proc.loadUserPreset (user[r - 1000]);
-        else if (r == 2000) self.savePreset();
-        else if (r == 2001)
-        {
-            auto dir = self.proc.getPresets().userPresetDirectory();
-            dir.createDirectory();
-            dir.startAsProcess();
-        }
-        self.refresh();
-    });
+    browser->onLoaded = [safe] { if (safe != nullptr) safe->refresh(); };
+    browser->onSave = [safe] { if (safe != nullptr) safe->savePreset(); };
+    auto* top = getTopLevelComponent();
+    juce::CallOutBox::launchAsynchronously (std::move (browser), top->getLocalArea (&presetName, presetName.getLocalBounds()), top);
 }
 
 void HeaderBar::savePreset()
@@ -269,6 +258,10 @@ void HeaderBar::showSettingsMenu()
     latencyMenu.addItem (11, "Live (3 ms): for singing through Siren while recording", true, proc.isLiveLatency());
     menu.addSubMenu ("Latency", latencyMenu);
     menu.addItem (28, "Multi-Out (each voice and layer on its own output)", true, proc.isMultiOut());
+    {
+        auto* mo = proc.getState().getParameter (pid::midiOut);
+        menu.addItem (29, "MIDI Out (the harmonies as MIDI notes)", true, mo != nullptr && mo->getValue() > 0.5f);   // 1.3.0
+    }
 
     auto* variation = ctx.param (pid::seed);
     const int currentVariation = juce::roundToInt (variation->convertFrom0to1 (variation->getValue()));
@@ -327,6 +320,13 @@ void HeaderBar::showSettingsMenu()
         }
         else if (r == 27) self.proc.setMixLocked (! self.proc.isMixLocked());
         else if (r == 28) self.proc.setMultiOut (! self.proc.isMultiOut());
+        else if (r == 29)
+            if (auto* mo = self.proc.getState().getParameter (pid::midiOut))
+            {
+                mo->beginChangeGesture();
+                mo->setValueNotifyingHost (mo->getValue() > 0.5f ? 0.0f : 1.0f);
+                mo->endChangeGesture();
+            }
         else if (r == 30) self.ctx.midi.clearAll();
         else if (r == 31) self.ctx.midi.cancelLearning();
         else if (r == 34) self.showSeratoGuide();

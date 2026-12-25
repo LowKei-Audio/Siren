@@ -40,6 +40,15 @@ namespace
                              { P::sirenHaunt, 0, 0, 0.0f, { 0, 0, 15, 30 } } },
             /* Stack */    { { P::stackLevel, 60, 95 }, { P::stackLowCut, 80, 260 }, { P::stackAir, 0, 4 }, { P::stackGlue, 10, 60 },
                              { P::stackWidth, 80, 170 } },
+            /* Motion (1.3.0): mostly off, so a Ripple stays a harmony first */
+                           { { P::pulseOn, 0, 0, 0.35f }, { P::pulseMode, 0, 0, 0.0f, { 0, 0, 1 } }, { P::pulseRate, 0, 0, 0.0f, { 0, 1, 1, 2 } },
+                             { P::pulseSwing, 0, 0, 0.0f, { 0, 0, 15, 30 } }, { P::pulseSmooth, 2, 12 }, { P::pulseDepth, 70, 100 },
+                             { P::arpOrder, 0, 0, 0.0f, { 0, 1, 2, 3, 4 } }, { P::arpGate, 50, 95 },
+                             { P::underLevel, 0, 0, 0.0f, { 0, 0, 0, 30, 50 } }, { P::underOctave, 0, 0, 0.0f, { 0, 0, 1 } },
+                             { P::throwLevel, 0, 0, 0.0f, { 0, 0, 0, 30, 45 } }, { P::throwTime, 0, 0, 0.0f, { 2, 3, 4, 5 } },
+                             { P::throwFeedback, 25, 60 },
+                             { P::vocLevel, 0, 0, 0.0f, { 0, 0, 0, 0, 40 } }, { P::vocCarrier, 0, 0, 0.0f, { 0, 1, 2 } },
+                             { P::autoFormant, 0, 0, 0.0f, { 0, 0, 25, 50 } } },
         }};
         return rules[(size_t) juce::jlimit (0, SirenProcessor::kNumGroups - 1, group)];
     }
@@ -47,7 +56,7 @@ namespace
 
 juce::String SirenProcessor::groupName (int group)
 {
-    static const juce::StringArray names { "Harmony", "Voices", "Ensemble", "Double", "Siren", "Stack" };
+    static const juce::StringArray names { "Harmony", "Voices", "Ensemble", "Double", "Siren", "Stack", "Motion" };
     return names[juce::jlimit (0, kNumGroups - 1, group)];
 }
 
@@ -64,7 +73,8 @@ SirenProcessor::SirenProcessor()
                           .withOutput ("Voice 4", juce::AudioChannelSet::stereo(), false)
                           .withOutput ("Undertone", juce::AudioChannelSet::stereo(), false)
                           .withOutput ("Double", juce::AudioChannelSet::stereo(), false)
-                          .withOutput ("Siren", juce::AudioChannelSet::stereo(), false)),
+                          .withOutput ("Siren", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Vocoder", juce::AudioChannelSet::stereo(), false)),   // 1.3.0
       apvts (*this, nullptr, siren::state::kRootType, siren::createParameterLayout()),
       presets (apvts, &soundGate),
       midiLearn (*this)
@@ -158,6 +168,19 @@ SirenProcessor::SirenProcessor()
         bind (P::throwSend (k), [] (E& e, float v, int i) { e.throwSend[(size_t) i] = pct (v); }, k);
     bind (P::throwNow,      [] (E&, float, int) {});   // a rising edge throws (see updateEngineParams)
 
+    // --- 1.3.0 ---
+    bind (P::autoFormant,   [] (E& e, float v, int) { e.autoFormant = pct (v); });
+    bind (P::pulseMode,     [] (E& e, float v, int) { e.pulseMode = juce::jlimit (0, 1, idx (v)); });
+    bind (P::arpOrder,      [] (E& e, float v, int) { e.arpOrder = juce::jlimit (0, siren::kNumArpOrders - 1, idx (v)); });
+    bind (P::arpGate,       [] (E& e, float v, int) { e.arpGate = pct (v); });
+    bind (P::vocLevel,      [] (E& e, float v, int) { e.vocLevel = pct (v); });
+    bind (P::vocCarrier,    [] (E& e, float v, int) { e.vocCarrier = juce::jlimit (0, siren::Vocoder::kNumCarriers - 1, idx (v)); });
+    bind (P::vocBands,      [] (E& e, float v, int) { e.vocBands = juce::jlimit (0, siren::Vocoder::kNumBandChoices - 1, idx (v)); });
+    bind (P::vocFormant,    [] (E& e, float v, int) { e.vocFormant = v; });
+    bind (P::vocSibilance,  [] (E& e, float v, int) { e.vocSibilance = pct (v); });
+    bind (P::midiOut,       [] (E& e, float v, int) { e.midiOut = on (v); });
+    bind (P::midiOutChannel,[] (E& e, float v, int) { e.midiOutChannel = juce::jlimit (1, 16, idx (v) + 1); });
+
     // Every automatable parameter must be bound, or it would silently do nothing.
     jassert ((int) bindings.size() == getParameters().size());
 
@@ -184,10 +207,12 @@ SirenProcessor::SirenProcessor()
     // After a host load: snap each parameter to its exact saved value (see PresetManager).
     stateGuard.onApplied = [this] { siren::PresetManager::syncParametersToState (apvts); };
     startTimerHz (30);
+    addListener (&gestures);   // 1.3.0: gestures make Undo steps
 }
 
 SirenProcessor::~SirenProcessor()
 {
+    removeListener (&gestures);
     stopTimer();
 }
 
@@ -421,6 +446,18 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         for (int i = 0; i < n; ++i) aux.l[(size_t) a][i] = 0.5f * (aux.l[(size_t) a][i] + aux.r[(size_t) a][i]);
     }
 
+    // 1.3.0 MIDI out: Siren's own notes replace the input (which it has already read). Each note
+    // goes out on the channel it started on, so changing the channel never leaves one hanging.
+    midi.clear();
+    {
+        const int ch = juce::jlimit (1, 16, engine.getParams().midiOutChannel);
+        engine.takeMidi (n, [&] (int offset, int note, int vel)
+        {
+            if (vel > 0) { midiChannelSent = ch; midi.addEvent (juce::MidiMessage::noteOn (ch, note, (juce::uint8) vel), offset); }
+            else midi.addEvent (juce::MidiMessage::noteOff (midiChannelSent, note), offset);
+        });
+    }
+
     if (beatL != nullptr)
         for (int i = 0; i < n; ++i) { l[i] += 0.8f * beatL[i]; r[i] += 0.8f * beatR[i]; }
     if (channels < 2)
@@ -509,9 +546,12 @@ void SirenProcessor::setPulsePattern (const siren::PulsePattern& p)
 
 void SirenProcessor::setPulseStep (int lane, int step, float level)
 {
+    // One click is one Undo step; a drag across steps is one step if the editor brackets it.
+    beginUndoStep();
     auto p = getPulsePattern();
     p.step[(size_t) juce::jlimit (0, siren::kPulseLanes - 1, lane)][(size_t) juce::jlimit (0, siren::kPulseSteps - 1, step)] = level;
     setPulsePattern (p);
+    endUndoStep();
 }
 
 void SirenProcessor::writePulseToTree (juce::ValueTree& root) const
@@ -545,6 +585,8 @@ void SirenProcessor::readPulseFromTree (const juce::ValueTree& root)
             for (int s = 0; s < juce::jmin (siren::kPulseSteps, steps.size()); ++s)
                 p.step[(size_t) l][(size_t) s] = juce::jlimit (0.0f, 1.0f, steps[s].getFloatValue());
         }
+        // 1.3.0: a 1.2 pattern has no Vocoder lane: the Vocoder follows Voice 1.
+        for (int l = juce::jmax (1, lanes.size()); l < siren::kPulseLanes; ++l) p.step[(size_t) l] = p.step[0];
     }
     for (int l = 0; l < siren::kPulseLanes; ++l)
         for (int s = 0; s < siren::kPulseSteps; ++s)
@@ -688,6 +730,7 @@ void SirenProcessor::selectSlot (int slot)
     const int current = activeSlot.load();
     if (slot == current) return;
     std::vector<float> recall;
+    beginUndoStep();
     {
         const juce::ScopedLock sl (sessionLock);
         slots[(size_t) current] = captureValues();
@@ -700,8 +743,11 @@ void SirenProcessor::selectSlot (int slot)
         recall = slots[(size_t) slot];
     }
     activeSlot.store (slot);
-    lowkei::SoundChangeGate::Scope change (soundGate);   // A/B switch: fade, swap, fade
-    applyValues (recall);   // outside the lock: the host hears about each change
+    {
+        lowkei::SoundChangeGate::Scope change (soundGate);   // A/B switch: fade, swap, fade
+        applyValues (recall);   // outside the lock: the host hears about each change
+    }
+    endUndoStep();
 }
 
 void SirenProcessor::copyActiveToOtherSlot()
@@ -745,6 +791,7 @@ void SirenProcessor::setGroupLocked (int group, bool locked) noexcept
 void SirenProcessor::ripple (juce::int64 seed)
 {
     juce::Random rng (seed != 0 ? seed : juce::Time::currentTimeMillis());
+    beginUndoStep();
     lowkei::SoundChangeGate::Scope change (soundGate);   // a new sound: fade, swap, fade
     for (int g = 0; g < kNumGroups; ++g)
     {
@@ -764,9 +811,102 @@ void SirenProcessor::ripple (juce::int64 seed)
             p->endChangeGesture();
         }
     }
+    if (! isGroupLocked (GMotion))   // 1.3.0: and a Pulse pattern
+        setPulsePattern (siren::pulsePreset (rng.nextInt (siren::kNumPulsePresets)));
     apvts.state.setProperty (siren::state::kPresetName, "Ripple", nullptr);
     apvts.state.setProperty (siren::state::kFactoryIndex, -1, nullptr);
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    endUndoStep();
+}
+
+// --- 1.3.0 Undo / Redo --------------------------------------------------------------------------
+SirenProcessor::Snapshot SirenProcessor::captureSnapshot() const { return { captureValues(), getPulsePattern() }; }
+
+void SirenProcessor::dropStaleHistory()
+{
+    // A session load (any thread) replaces the sound: the old steps no longer apply.
+    if (! historyStale.exchange (false)) return;
+    undoStack.clear();
+    redoStack.clear();
+    gestureDepth = undoDepth = 0;
+    ++undoGeneration;
+}
+
+void SirenProcessor::applySnapshot (const Snapshot& s)
+{
+    const juce::ScopedValueSetter<bool> guard (applyingUndo, true);
+    const auto& params = getParameters();
+    int changed = 0;
+    for (int i = 0; i < params.size() && i < (int) s.values.size(); ++i)
+        if (isSoundParameter (i) && std::abs (params[i]->getValue() - s.values[(size_t) i]) > 1.0e-7f) ++changed;
+    if (changed > 2)
+    {
+        lowkei::SoundChangeGate::Scope change (soundGate);   // a big jump (a preset, Ripple): fade, swap, fade
+        applyValues (s.values);
+    }
+    else applyValues (s.values);
+    if (s.pulse != getPulsePattern()) setPulsePattern (s.pulse);
+}
+
+void SirenProcessor::commitUndo (Snapshot before)
+{
+    if (applyingUndo || before == captureSnapshot()) return;
+    undoStack.push_back (std::move (before));
+    if (undoStack.size() > kMaxUndo) undoStack.erase (undoStack.begin());
+    redoStack.clear();
+    ++undoGeneration;
+}
+
+void SirenProcessor::beginUndoStep()
+{
+    dropStaleHistory();
+    if (applyingUndo) return;
+    if (undoDepth++ == 0 && gestureDepth == 0) undoBefore = captureSnapshot();
+}
+
+void SirenProcessor::endUndoStep()
+{
+    if (applyingUndo || undoDepth == 0) return;
+    if (--undoDepth == 0 && gestureDepth == 0) commitUndo (undoBefore);
+}
+
+void SirenProcessor::undo()
+{
+    dropStaleHistory();
+    if (undoStack.empty()) return;
+    auto target = undoStack.back();
+    undoStack.pop_back();
+    redoStack.push_back (captureSnapshot());
+    applySnapshot (target);
+    ++undoGeneration;
+}
+
+void SirenProcessor::redo()
+{
+    dropStaleHistory();
+    if (redoStack.empty()) return;
+    auto target = redoStack.back();
+    redoStack.pop_back();
+    undoStack.push_back (captureSnapshot());
+    applySnapshot (target);
+    ++undoGeneration;
+}
+
+// A knob, switch or menu in Siren's editor (or a host's generic editor) brackets its change with
+// a gesture: one gesture (or several overlapping ones) is one step. Automation sends none.
+void SirenProcessor::gestureBegan (int index)
+{
+    if (applyingUndo || undoDepth > 0 || ! isSoundParameter (index)) return;
+    if (! juce::MessageManager::existsAndIsCurrentThread()) return;
+    dropStaleHistory();
+    if (gestureDepth++ == 0) undoBefore = captureSnapshot();
+}
+
+void SirenProcessor::gestureEnded (int index)
+{
+    if (applyingUndo || undoDepth > 0 || gestureDepth == 0 || ! isSoundParameter (index)) return;
+    if (! juce::MessageManager::existsAndIsCurrentThread()) return;
+    if (--gestureDepth == 0) commitUndo (undoBefore);
 }
 
 // --- Session state (MIDI map, A/B slots, locks, Mix Lock, Latency, Chord Map) ------------------
@@ -867,22 +1007,26 @@ void SirenProcessor::setCurrentProgram (int index)
 void SirenProcessor::loadFactoryPreset (int index)
 {
     const float mix = apvts.getParameter (siren::pid::mix)->getValue();
+    beginUndoStep();
     {
         lowkei::SoundChangeGate::Scope change (soundGate);
         presets.loadFactory (index);
         restoreLockedMix (mix);
     }
+    endUndoStep();
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
 }
 
 bool SirenProcessor::loadUserPreset (const juce::File& file)
 {
     const float mix = apvts.getParameter (siren::pid::mix)->getValue();
+    beginUndoStep();
     {
         lowkei::SoundChangeGate::Scope change (soundGate);
-        if (! presets.loadUser (file)) return false;
+        if (! presets.loadUser (file)) { endUndoStep(); return false; }
         restoreLockedMix (mix);
     }
+    endUndoStep();
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
     return true;
 }
@@ -905,6 +1049,7 @@ void SirenProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void SirenProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    historyStale.store (true);   // 1.3.0: Undo starts over from the loaded sound
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (stateGuard.stateType()))
         {

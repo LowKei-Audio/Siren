@@ -15,9 +15,9 @@ namespace
     using Group = juce::AudioProcessorParameterGroup;
 
     juce::ParameterID id (const juce::String& s) { return { s, kParamVersion }; }
-    juce::ParameterID id12 (const juce::String& s) { return { s, kParamVersion12 }; }
-    thread_local bool newIn12 = false;   // while building the 1.2.0 groups: their IDs carry version 2
-    juce::ParameterID pidFor (const juce::String& s) { return newIn12 ? id12 (s) : id (s); }
+    /** The version the parameters being added carry: 1 (1.0/1.1), 2 (1.2.0), 3 (1.3.0). */
+    thread_local int addingVersion = kParamVersion;
+    juce::ParameterID pidFor (const juce::String& s) { return { s, addingVersion }; }
 
     /** Number text. JUCE treats 0 decimal places as "default precision", so round explicitly. */
     juce::String num (float v, int decimals) { return decimals <= 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals); }
@@ -82,6 +82,10 @@ namespace
     }
 }
 
+juce::StringArray pulseModeNames()   { return { "Gate", "Arp" }; }
+juce::StringArray arpOrderNames()    { return { "Up", "Down", "Up-Down", "Random", "Played" }; }
+juce::StringArray vocCarrierNames()  { return { "Saw", "Square", "Choir" }; }
+juce::StringArray vocBandNames()     { return { "8", "16", "24", "32" }; }
 juce::StringArray followNames()      { juce::StringArray s; for (auto* n : kFollowNames) s.add (n); return s; }
 juce::StringArray keyNames()         { juce::StringArray s { "Auto" }; for (int k = 0; k < 12; ++k) s.add (noteName (k)); return s; }
 juce::StringArray scaleNames()       { juce::StringArray s; for (const auto& d : kScales) s.add (d.name); return s; }
@@ -195,7 +199,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     layout.add (std::move (stack));
 
     // --- 1.2.0 (appended; every one off by default: a 1.1 session sounds the same) ---
-    newIn12 = true;
+    addingVersion = kParamVersion12;
     auto under = std::make_unique<Group> ("undertone", "Undertone", "|");
     under->addChild (percent (pid::underLevel, "Undertone", d.underLevel * 100.0f));
     under->addChild (choice (pid::underOctave, "Undertone Octave", underOctaveNames(), d.underOctaves - 1));
@@ -228,7 +232,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         thr->addChild (percent (pid::throwSend (v), "Voice " + juce::String (v + 1) + " Throw", d.throwSend[(size_t) v] * 100.0f));
     thr->addChild (toggle (pid::throwNow, "Throw Now", false));
     layout.add (std::move (thr));
-    newIn12 = false;
+
+    // --- 1.3.0 (appended; every one off by default: a 1.2 session sounds the same) ---
+    addingVersion = kParamVersion13;
+    auto colour = std::make_unique<Group> ("colour13", "Auto Formant", "|");
+    colour->addChild (percent (pid::autoFormant, "Auto Formant", d.autoFormant * 100.0f));
+    layout.add (std::move (colour));
+
+    auto arp = std::make_unique<Group> ("arp", "Arp", "|");
+    arp->addChild (choice (pid::pulseMode, "Pulse Mode", pulseModeNames(), d.pulseMode));
+    arp->addChild (choice (pid::arpOrder, "Arp Order", arpOrderNames(), d.arpOrder));
+    arp->addChild (percent (pid::arpGate, "Arp Gate", d.arpGate * 100.0f, 100.0f, 10.0f));
+    layout.add (std::move (arp));
+
+    auto voc = std::make_unique<Group> ("vocoder", "Vocoder", "|");
+    voc->addChild (percent (pid::vocLevel, "Vocoder", d.vocLevel * 100.0f));
+    voc->addChild (choice (pid::vocCarrier, "Vocoder Carrier", vocCarrierNames(), d.vocCarrier));
+    voc->addChild (choice (pid::vocBands, "Vocoder Bands", vocBandNames(), d.vocBands));
+    voc->addChild (semis (pid::vocFormant, "Vocoder Formant", -12.0f, 12.0f, d.vocFormant));
+    voc->addChild (percent (pid::vocSibilance, "Vocoder Sibilance", d.vocSibilance * 100.0f));
+    voc->addChild (percent (pid::throwSend (5), "Vocoder Throw", d.throwSend[5] * 100.0f));
+    layout.add (std::move (voc));
+
+    auto mo = std::make_unique<Group> ("midiout", "MIDI Out", "|");
+    mo->addChild (toggle (pid::midiOut, "MIDI Out", d.midiOut));
+    juce::StringArray ch;
+    for (int c = 1; c <= 16; ++c) ch.add (juce::String (c));
+    mo->addChild (choice (pid::midiOutChannel, "MIDI Out Channel", ch, d.midiOutChannel - 1));
+    layout.add (std::move (mo));
+    addingVersion = kParamVersion;
 
     return layout;
 }

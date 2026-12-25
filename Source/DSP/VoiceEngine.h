@@ -62,6 +62,14 @@ struct VoiceParams
     float underLevel = 0.0f;         // Undertone: 0 = off (the voice does not exist, bit for bit)
     int   underOctaves = 1;          // 1 or 2 octaves under the lead
     float underFormantSemis = 0.0f;
+    // 1.3.0
+    float autoFormant = 0.0f;   // 0..1: a voice's formant follows a quarter of its interval at 1
+    /** Auto Formant: the formant shift (semitones) for a voice `intervalSemis` from the lead. */
+    float autoFormantFor (float intervalSemis) const noexcept
+    {
+        return autoFormant <= 0.0f ? 0.0f : std::clamp (autoFormant * kAutoFormantPerSemi * intervalSemis, -6.0f, 6.0f);
+    }
+    static constexpr float kAutoFormantPerSemi = 0.25f;   // an octave up: 3 semitones lighter at 100%
 
     int range = 1;
     float sensitivity = 0.5f;

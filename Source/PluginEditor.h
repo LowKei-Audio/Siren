@@ -120,6 +120,10 @@ private:
     siren::ui::SwitchButton *holdButton = nullptr, *throwButton = nullptr;
     siren::ui::LedToggle *pulseOn = nullptr, *throwAuto = nullptr, *throwPing = nullptr;
     siren::ui::Selector *pulseRate = nullptr, *underOctave = nullptr, *throwTime = nullptr, *throwWord = nullptr;
+    // 1.3.0
+    siren::ui::Selector *pulseMode = nullptr, *arpOrder = nullptr, *vocCarrier = nullptr, *vocBands = nullptr, *midiChannel = nullptr;
+    siren::ui::LedToggle* midiOutLed = nullptr;
+    bool keyPressed (const juce::KeyPress&) override;   // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y
     juce::TextButton voicesPage { "VOICES" }, motionPage { "MOTION" };
     /** The Easy view's how-to, as a tooltip over the Harmony panel's title (1.2.0). */
     struct HelpSpot : public juce::Component, public juce::SettableTooltipClient {} easyHelp;

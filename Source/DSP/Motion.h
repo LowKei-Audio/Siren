@@ -20,7 +20,8 @@
 
 namespace siren
 {
-inline constexpr int kPulseLanes = 5;   // Voices 1-4 and the Undertone
+inline constexpr int kPulseLanes = 6;   // Voices 1-4, the Undertone and (1.3.0) the Vocoder
+inline constexpr int kPulseLanesIn12 = 5; // sessions and presets from 1.2 have no Vocoder lane
 inline constexpr int kPulseSteps = 16;
 
 /** The Pulse pattern: one level (0..1) per step and lane. Session data (and user presets). */
@@ -35,14 +36,17 @@ struct PulsePattern
 struct PulsePreset { const char* name; std::array<const char*, kPulseLanes> lanes; };
 // One character per step: '-' closed, '1'..'9' level 10%..90%, 'x' full.
 inline constexpr PulsePreset kPulsePresets[] = {
-    { "Straight 8ths",  { "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-" } },
-    { "16th Stabs",     { "xx-xx-xx-xx-xx-x", "xx-xx-xx-xx-xx-x", "xx-xx-xx-xx-xx-x", "xx-xx-xx-xx-xx-x", "x---x---x---x---" } },
-    { "Offbeat Chops",  { "--x---x---x---x-", "--x---x---x---x-", "--x---x---x---x-", "--x---x---x---x-", "x---x---x---x---" } },
-    { "Trance Gate",    { "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x" } },
-    { "Call & Answer",  { "xxxxxxxx--------", "--------xxxxxxxx", "xxxxxxxx--------", "--------xxxxxxxx", "xxxxxxxxxxxxxxxx" } },
-    { "Ladder",         { "x---x---x---x---", "-x---x---x---x--", "--x---x---x---x-", "---x---x---x---x", "x-------x-------" } },
-    { "Dotted Pump",    { "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-" } },
-    { "Swell",          { "1234567x1234567x", "1234567x1234567x", "1234567x1234567x", "1234567x1234567x", "xxxxxxxxxxxxxxxx" } },
+    { "Straight 8ths",  { "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-", "x-x-x-x-x-x-x-x-" } },
+    { "16th Stabs",     { "xx-xx-xx-xx-xx-x", "xx-xx-xx-xx-xx-x", "xx-xx-xx-xx-xx-x", "xx-xx-xx-xx-xx-x", "x---x---x---x---", "xx-xx-xx-xx-xx-x" } },
+    { "Offbeat Chops",  { "--x---x---x---x-", "--x---x---x---x-", "--x---x---x---x-", "--x---x---x---x-", "x---x---x---x---", "--x---x---x---x-" } },
+    { "Trance Gate",    { "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x", "x-xxx-xxx-x-xx-x" } },
+    { "Call & Answer",  { "xxxxxxxx--------", "--------xxxxxxxx", "xxxxxxxx--------", "--------xxxxxxxx", "xxxxxxxxxxxxxxxx", "xxxxxxxx--------" } },
+    { "Ladder",         { "x---x---x---x---", "-x---x---x---x--", "--x---x---x---x-", "---x---x---x---x", "x-------x-------", "x---x---x---x---" } },
+    { "Dotted Pump",    { "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-", "x--x--x--x--x-x-" } },
+    { "Swell",          { "1234567x1234567x", "1234567x1234567x", "1234567x1234567x", "1234567x1234567x", "xxxxxxxxxxxxxxxx", "1234567x1234567x" } },
+    // 1.3.0 (appended: sessions and presets name patterns by index)
+    { "Every Step",     { "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx", "xxxxxxxxxxxxxxxx" } },
+    { "Accent Arp",     { "x7x7x7x7x7x7x7x7", "x7x7x7x7x7x7x7x7", "x7x7x7x7x7x7x7x7", "x7x7x7x7x7x7x7x7", "x---x---x---x---", "x-x-x-x-x-x-x-x-" } },
 };
 inline constexpr int kNumPulsePresets = (int) (sizeof (kPulsePresets) / sizeof (kPulsePresets[0]));
 
@@ -62,6 +66,10 @@ inline PulsePattern pulsePreset (int index) noexcept
 inline constexpr int kNumPulseRates = 4;
 inline constexpr double kPulseStepsPerBeat[kNumPulseRates] = { 2.0, 4.0, 6.0, 8.0 };   // 1/8, 1/16, 1/16T, 1/32
 
+/** 1.3.0 Arp: the order the harmony voices play in, one per step. */
+inline constexpr int kNumArpOrders = 5;   // Up, Down, Up-Down, Random, Played
+inline constexpr int kArpVoices = 4;      // the harmony voices (lanes 0-3)
+
 class PulseGate
 {
 public:
@@ -75,23 +83,94 @@ public:
         coeff = 1.0f - std::exp (-1.0f / (std::max (0.5f, smoothMs) * 0.001f * (float) fs));
         amount = clampf (depth, 0.0f, 1.0f);
     }
+    /** 1.3.0 Arp: `on` switches the harmony lanes (0-3) from Gate to Arp. `byPitch` lists the
+        voices that sing, lowest first; `byNumber` the same voices in Voice 1-4 order. */
+    void setArp (bool on, int order, float gate, const int* byPitch, const int* byNumber, int count) noexcept
+    {
+        arpOn = on;
+        arpOrder = std::clamp (order, 0, kNumArpOrders - 1);
+        arpGate = clampf (gate, 0.05f, 1.0f);
+        arpCount = std::clamp (count, 0, kArpVoices);
+        for (int i = 0; i < arpCount; ++i) { arpPitch[(size_t) i] = byPitch[i]; arpNumber[(size_t) i] = byNumber[i]; }
+    }
+
     /** The step level of each lane at song position `ppq` (as heard), then smoothed. */
     const std::array<float, kPulseLanes>& next (double ppq) noexcept
     {
-        double pos = ppq * stepsPerBeat;
-        pos -= std::floor (pos / (double) kPulseSteps) * (double) kPulseSteps;   // 0..16
+        const double abs = ppq * stepsPerBeat;
+        const double bar = std::floor (abs / (double) kPulseSteps) * (double) kPulseSteps;
+        const double pos = abs - bar;   // 0..16
         int s = (int) pos;
-        const double frac = pos - (double) s;
+        double frac = pos - (double) s;
         // Swing: an odd step starts late; until then the even step before it carries on.
-        if ((s & 1) == 1 && frac < (double) swingFrac) s -= 1;
+        if ((s & 1) == 1 && frac < (double) swingFrac) { s -= 1; frac += 1.0; }
         s = std::clamp (s, 0, kPulseSteps - 1);
+        const int arpVoice = arpOn ? arpVoiceAt ((long long) bar + s, s, frac) : -1;
         for (int l = 0; l < kPulseLanes; ++l)
         {
-            const float lvl = pattern.step[(size_t) l][(size_t) s];
+            float lvl = pattern.step[(size_t) l][(size_t) s];
+            if (arpOn && l < kArpVoices && l != arpVoice) lvl = 0.0f;   // Arp: one voice per step
             const float want = 1.0f - amount * (1.0f - lvl);
             g[(size_t) l] += (want - g[(size_t) l]) * coeff;
         }
         return g;
+    }
+
+    /** The voice the Arp plays at song position `ppq` (-1 between notes), for the editor. */
+    int arpVoiceAtPpq (double ppq) const noexcept
+    {
+        const double abs = ppq * stepsPerBeat;
+        const double bar = std::floor (abs / (double) kPulseSteps) * (double) kPulseSteps;
+        int s = (int) (abs - bar);
+        double frac = abs - bar - (double) s;
+        if ((s & 1) == 1 && frac < (double) swingFrac) { s -= 1; frac += 1.0; }
+        s = std::clamp (s, 0, kPulseSteps - 1);
+        return arpVoiceAt ((long long) bar + s, s, frac);
+    }
+
+    /** The voice the Arp plays on step `n` (counted from the song start), or -1 between notes. */
+    int arpVoiceAt (long long n, int stepInBar, double frac) const noexcept
+    {
+        if (arpCount <= 0) return -1;
+        // A note lasts Gate of its step (an even step before a swung one is longer).
+        const double len = ((stepInBar & 1) == 0) ? 1.0 + (double) swingFrac : 1.0 - (double) swingFrac;
+        if (frac >= (double) arpGate * len) return -1;
+        const int c = arpCount;
+        const long long k = n < 0 ? 0 : n;
+        switch (arpOrder)
+        {
+            case 0: return arpPitch[(size_t) (k % c)];                     // Up
+            case 1: return arpPitch[(size_t) (c - 1 - (int) (k % c))];     // Down
+            case 2:                                                        // Up-Down (no repeated ends)
+            {
+                if (c == 1) return arpPitch[0];
+                const int period = 2 * c - 2, i = (int) (k % period);
+                return arpPitch[(size_t) (i < c ? i : period - i)];
+            }
+            case 3:                                                        // Random (repeatable; never twice in a row)
+            {
+                // Each cycle of `c` steps plays every voice once, in an order shuffled from the cycle
+                // number; a cycle never starts on the voice the last one ended on.
+                if (c == 2) return arpPitch[(size_t) (k % 2)];
+                const long long cycle = k / c;
+                const auto perm = [this, c] (long long j)
+                {
+                    std::array<int, kArpVoices> o {};
+                    for (int i = 0; i < c; ++i) o[(size_t) i] = i;
+                    std::uint32_t h = (std::uint32_t) (j * 2654435761LL) ^ 0x9e3779b9u;
+                    for (int i = c - 1; i > 0; --i)
+                    {
+                        h ^= h >> 15; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; h ^= h >> 16;
+                        std::swap (o[(size_t) i], o[(size_t) (h % (std::uint32_t) (i + 1))]);
+                    }
+                    return o;
+                };
+                auto o = perm (cycle);
+                if (cycle > 0 && o[0] == perm (cycle - 1)[(size_t) (c - 1)]) std::swap (o[0], o[1]);
+                return arpPitch[(size_t) o[(size_t) (k % c)]];
+            }
+            default: return arpNumber[(size_t) (k % c)];                   // Played (Voice 1, 2, 3, 4)
+        }
     }
     int stepAt (double ppq) const noexcept
     {
@@ -105,6 +184,10 @@ private:
     float swingFrac = 0.0f, coeff = 0.1f, amount = 1.0f;
     PulsePattern pattern;
     std::array<float, kPulseLanes> g {};
+    bool arpOn = false;
+    int arpOrder = 0, arpCount = 0;
+    float arpGate = 0.8f;
+    std::array<int, kArpVoices> arpPitch {}, arpNumber {};
 };
 
 class Freezer

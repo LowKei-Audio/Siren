@@ -136,7 +136,7 @@ The stack
   -------------------- ------------------------------------------------------------------------------------
   Harmony              Follow, Key, Scale, Arrangement, Voices (1 to 4), Tightness, Glide, Ear, Chord Map
   Voice 1 to 4 (Pro)   Interval (Arrangement: Custom), Shift (Fixed mode), Level, Pan, Formant, Mute
-  Ensemble             Humanize, Choir, Character
+  Ensemble             Humanize, Choir, Character, Auto Formant (1.3.0)
   Double               Double (level), Detune, Delay, Spread
   Siren                Siren (level), Siren Pitch, Air, Drift, Space, Haunt
   Stack                Stack (level), Low Cut, Air, Glue, Width
@@ -150,6 +150,10 @@ The stack
 -   Character: moves the formants of the whole stack. Lower is deeper and bigger; higher is younger
     and brighter. It does not change the pitch.
 -   Formant (per voice): the same for one voice.
+-   Auto Formant (new in 1.3.0): makes each voice sound like a different singer. Voices above the
+    lead get a lighter formant and voices below get a darker one, more the further each voice is
+    from the lead (at 100%, an octave up is 3 semitones lighter). The Undertone follows it too. At
+    0% nothing changes. Each voice's own Formant still adds on top.
 -   Double: two extra takes of the lead, one early and flat and one late and sharp, panned apart.
 -   Siren: a voice above the lead (an octave by default) with lifted formants, singing into its own
     long, moving space called the Veil. Haunt sends the harmony stack into the Veil as well.
@@ -197,11 +201,20 @@ the Undertone, so voices can answer each other.
 -   Swing: pushes every second step late.
 -   Smooth: how quickly each step opens and closes (1 ms is a hard chop; 30 ms or more is a swell).
 -   Depth: how far a closed step goes down (0% leaves the voices alone).
+-   Gate / Arp (new in 1.3.0): Gate chops each voice by its own lane. Arp plays the harmony voices
+    one at a time, one per step, so a held chord becomes a vocal arpeggio. The lanes still apply: a
+    closed step is a rest for the voice whose turn it is. The Undertone and Vocoder lanes keep
+    working as a gate.
+-   Arp order: Up and Down go by pitch; Up-Down goes up and back without repeating the top or
+    bottom; Random plays every voice once per cycle in a new order, never the same voice twice in a
+    row (it is the same every time the song plays); Played goes Voice 1, 2, 3, 4.
+-   Arp Gate: how long each arp note lasts within its step (100% is legato).
+-   Two more patterns for the Arp: Every Step and Accent Arp.
 
-Pulse locks to the host's tempo and play position while the song plays. While the song is stopped it
-keeps running at the last tempo, so you can audition it. It follows the beat you hear, not the beat
-Siren is processing, so the chops land on time even with Siren's latency. Your custom pattern is
-saved with the session and with your presets.
+The Vocoder has its own lane too (new in 1.3.0). Pulse locks to the host's tempo and play position
+while the song plays. While the song is stopped it keeps running at the last tempo, so you can
+audition it. It follows the beat you hear, not the beat Siren is processing, so the chops land on
+time even with Siren's latency. Your custom pattern is saved with the session and with your presets.
 
 Hold
 
@@ -233,12 +246,40 @@ The last word of the stack echoes on its own, the classic "throw" effect.
     right.
 -   Voice 1 to 4 and the Undertone's Throw: how much of each voice is thrown.
 
+Vocoder (new in 1.3.0)
+
+A talkbox-style layer. An internal synth plays the chord Siren is singing (your lead note plus every
+harmony that sings), and your voice shapes it, band by band.
+
+-   Vocoder: its level (0% is off).
+-   Carrier: the synth your voice shapes: Saw (bright), Square (hollow, like a talkbox) or Choir
+    (three detuned voices with a slow vibrato).
+-   Bands: 8, 16, 24 or 32. Fewer is smoother and more robotic; more is clearer.
+-   Formant: up is smaller, down is bigger.
+-   Sibilance: lets your consonants ("s", "t") through on top, so the words stay clear.
+-   Throw: its send to the Throws.
+-   It is part of the stack, so Stack, Low Cut, Air, Glue, Width, Hold and Pulse all apply to it.
+
+MIDI out (new in 1.3.0)
+
+Switch on MIDI OUT (in the Outputs panel or the Settings menu) and Siren sends the notes the
+harmonies and the Undertone sing as MIDI, on the channel you choose. A synth playing them doubles
+your harmonies. With Pulse or Arp on, every chop is a note. While Hold freezes the pad, the notes
+hold too. Each note goes out with the audio it belongs to (Siren's latency is allowed for).
+
+-   FL Studio: in Siren's wrapper, open the Processing tab (the gear), set MIDI output port to a
+    number, then set the synth's MIDI input port to the same number.
+-   Ableton Live cannot take MIDI out of an audio effect, so MIDI out does not work there.
+-   Serato Studio ignores MIDI out.
+-   MIDI out and its channel are routing, like Multi-Out: presets, A/B, Ripple and Undo never change
+    them. When it is on, the MIDI that comes in to Siren is not passed on.
+
 Per-voice outputs (Multi-Out)
 
 Switch on Multi-Out (in the Outputs panel or the Settings menu) to send each layer to its own output
-for separate mixing: Voice 1 to 4, Undertone, Double and Siren. Each output you use takes its layer
-out of the main mix, so nothing is heard twice. Outputs your DAW has not switched on stay in the
-main mix. Multi-Out is saved with the session, not with presets.
+for separate mixing: Voice 1 to 4, Undertone, Double, Siren and (1.3.0) Vocoder. Each output you use
+takes its layer out of the main mix, so nothing is heard twice. Outputs your DAW has not switched on
+stay in the main mix. Multi-Out is saved with the session, not with presets.
 
 -   FL Studio: in the plug-in's wrapper, open the Processing tab (the gear) and route Siren's extra
     outputs to mixer tracks.
@@ -257,8 +298,8 @@ The two views
     and Throw.
 -   Pro: every control, the four voice strips, the Chord Map lane around the playhead, and the
     meters. The VOICES / MOTION switch next to the chord ribbon changes the bottom half: VOICES
-    shows the voice strips and the stack; MOTION shows Pulse, Hold, Undertone, Throws and the
-    outputs.
+    shows the voice strips and the stack; MOTION shows Pulse (with Arp), Hold, the Vocoder, the
+    Undertone, Throws and the outputs (Multi-Out and MIDI out).
 
 On the Siren Song display, height is pitch. The lead is the moon. Each harmony is a teal light at
 the pitch it really sings, placed by its pan and sized by its level. The doubles are pearls beside
@@ -269,15 +310,27 @@ The window follows your system's light or dark mode, and you can resize it from 
 
 ----------------------------------------------------------------------------------------------------
 
-Presets, A/B and Ripple
+Presets, A/B, Ripple and Undo
 
--   39 factory presets in eight categories: Hooks, Ad-Libs, Doubles, Siren, Character, MIDI, Key and
-    Motion (Pulse, Undertone and Throws). Save your own with SAVE; they are stored in
-    Documents\Siren Presets.
+-   47 factory presets in ten categories: Hooks, Ad-Libs, Doubles, Siren, Character, MIDI, Key,
+    Motion (Pulse, Undertone and Throws), Arp and Vocoder. Save your own with SAVE; they are stored
+    in Documents\Siren Presets.
+-   The preset browser (new in 1.3.0): click the preset name. Type to search by name or category.
+    Click a preset to load it; the browser stays open so you can try the next. Click a preset's star
+    to make it a favourite, and switch on STARRED to see only those. SAVE... and OPEN FOLDER are at
+    the bottom. Your stars are kept in Favourites.txt next to your presets.
+-   Undo and Redo (new in 1.3.0): the two arrows next to the preset name (or Ctrl+Z, and
+    Ctrl+Shift+Z or Ctrl+Y). Every change you make is one step: a knob or button move, a preset,
+    A/B, a morph, Ripple, a Pulse pattern or a step. Host automation and MIDI learn are not steps.
+    Up to 100 steps are kept. Loading a session starts the history over, and it is not saved with
+    the session.
 -   A/B: two complete sounds. COPY copies the active slot to the other one, and MORPH blends between
     them.
 -   Ripple: a new sound from every unlocked section. The arrow next to it locks the sections you
-    want to keep.
+    want to keep. New in 1.3.0: a Motion section (Pulse with its pattern and Arp, the Undertone,
+    Throws, the Vocoder and Auto Formant). Ripple leaves most of Motion off most of the time, so a
+    Ripple is still a harmony first. Lock Motion to keep yours. Ripple never changes Follow, Key,
+    Scale, Mix or Output.
 -   Mix Lock (in the Settings menu): presets, A/B and Ripple keep your Mix. Use it on a harmony bus
     at 100%.
 -   Presets change without a click: the output fades to your dry vocal, swaps, then fades the new
@@ -292,6 +345,7 @@ Settings menu
   Visual intensity               How lively the display is (Calm by default)
   Latency                        Studio (15 ms): the most accurate tracking. Live (3 ms): for singing through Siren while recording.
   Multi-Out                      Each voice and layer on its own output (see Per-voice outputs). Saved with the session.
+  MIDI Out                       The harmonies as MIDI notes (see MIDI out). Saved with the session.
   Variation                      Another take of the same humanize and drift
   Mix Lock                       Presets keep the Mix
   Heat Shield                    The output limiter (on by default)
@@ -345,6 +399,8 @@ Troubleshooting
   Siren or Siren Link is not listed in Serato Studio                                                                               Setup > Plugins: enable Default VST3 Folder and click Scan
   The screen says "Drums only"                                                                                                     The sidechain or Siren Link hears a part with no notes (a drum kit). Move Siren Link (or the sidechain) to the deck or track that plays the chords.
   Pulse is off the beat                                                                                                            Pulse locks to the host's bar and beat only while the song plays: press play. Stopped (and in the standalone app) it runs freely.
+  A synth gets no notes from MIDI out                                                                                              Switch on MIDI OUT, and route it in your DAW (FL Studio: the same MIDI port number on Siren's output and the synth's input). Siren sends notes only while you sing. Ableton cannot route MIDI out of an audio effect.
+  Undo does nothing for an automated knob                                                                                          Automation is not an Undo step. Undo covers what you change by hand.
   A Multi-Out output is silent                                                                                                     Switch on Multi-Out, and enable that output in your DAW (FL Studio: the wrapper's Processing tab; Ableton: Audio From > Siren).
   A layer disappeared from the main mix                                                                                            Multi-Out is on and that layer has its own output. Listen to that output, or switch Multi-Out off.
   C0 or D0 in my MIDI part toggles Hold or throws                                                                                  These two notes control Hold and Throw and are never sung. Move the part up an octave.

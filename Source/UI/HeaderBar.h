@@ -2,8 +2,8 @@
 // Header: logo, preset browser, A/B compare + morph, Ripple, Easy/Pro,
 // settings, meters.
 //
-//   Preset: < name > ; click the name for the full categorised menu, user
-//   presets, Save and Open folder.
+//   Preset: < name > ; click the name for the preset browser (search, stars,
+//   user presets, Save and Open folder). 1.3.0: Undo and Redo next to it.
 //   A / B : two complete sounds to compare. "Copy" copies the active slot to
 //   the other one; the MORPH slider blends every parameter between A and B
 //   (switches flip at the half-way point) - a one-move scene transition.
@@ -36,7 +36,7 @@ public:
     std::function<void()> onThemeChange;
 
 private:
-    void showPresetMenu();
+    void showPresetMenu();   // 1.3.0: the preset browser (search, favourites)
     void stepPreset (int delta);
     void savePreset();
     void showSettingsMenu();
@@ -50,6 +50,8 @@ private:
 
     juce::TextButton prevButton { "<" }, nextButton { ">" }, presetName, saveButton { "SAVE" };
     juce::TextButton slotA { "A" }, slotB { "B" }, copyButton { "COPY" };
+    juce::TextButton undoButton, redoButton;   // 1.3.0
+    int lastUndoGeneration = -1;
     juce::Slider morph;
     juce::TextButton rippleButton { "RIPPLE" }, locksButton { "v" };
     juce::TextButton easyButton { "EASY" }, proButton { "PRO" }, settingsButton { "SETTINGS" };

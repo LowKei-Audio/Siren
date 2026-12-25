@@ -142,4 +142,35 @@ bool PresetManager::loadUser (const juce::File& file)
     setPresetInfo (file.getFileNameWithoutExtension(), -1);
     return true;
 }
+// --- 1.3.0 favourites ---------------------------------------------------------------------------
+juce::String PresetManager::factoryKey (int index)
+{
+    const auto& all = factoryPresets();
+    if (! juce::isPositiveAndBelow (index, (int) all.size())) return {};
+    return "factory:" + all[(size_t) index].category + "/" + all[(size_t) index].name;
+}
+
+juce::StringArray PresetManager::favourites() const
+{
+    juce::StringArray lines;
+    const auto f = userPresetDirectory().getChildFile ("Favourites.txt");
+    if (f.existsAsFile()) lines.addLines (f.loadFileAsString());
+    lines.trim();
+    lines.removeEmptyStrings();
+    lines.removeDuplicates (false);
+    return lines;
+}
+
+bool PresetManager::isFavourite (const juce::String& key) const { return key.isNotEmpty() && favourites().contains (key); }
+
+void PresetManager::setFavourite (const juce::String& key, bool on)
+{
+    if (key.isEmpty()) return;
+    auto lines = favourites();
+    if (on) lines.addIfNotAlreadyThere (key);
+    else lines.removeString (key);
+    const auto dir = userPresetDirectory();
+    dir.createDirectory();
+    dir.getChildFile ("Favourites.txt").replaceWithText (lines.joinIntoString ("\n") + "\n");
+}
 } // namespace siren

@@ -51,6 +51,14 @@ public:
 
     static constexpr const char* kExtension = ".sirenpreset";
 
+    // --- 1.3.0 favourites: a starred list, kept in Favourites.txt beside the user presets ---
+    /** The key of a factory preset ("factory:Category/Name") or a user preset ("user:File name"). */
+    static juce::String factoryKey (int index);
+    static juce::String userKey (const juce::File& file) { return "user:" + file.getFileNameWithoutExtension(); }
+    bool isFavourite (const juce::String& key) const;
+    void setFavourite (const juce::String& key, bool on);
+    juce::StringArray favourites() const;
+
     /** After replaceState(): snaps each parameter's own value to the saved one.
         JUCE skips parameters whose rounded value already matches, leaving the
         raw value reported to the host; this makes restored values exact. */

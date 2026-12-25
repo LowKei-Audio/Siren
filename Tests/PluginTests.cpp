@@ -24,6 +24,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "UI/PresetBrowser.h"
 #include "LinkPlugin/LinkEditor.h"
 #include "LinkPlugin/LinkProcessor.h"
 #include "Params/ParameterIDs.h"
@@ -76,7 +77,7 @@ juce::AudioProcessor::BusesLayout layout (juce::AudioChannelSet set, juce::Audio
     l.inputBuses.add (set);
     l.inputBuses.add (side);
     l.outputBuses.add (set);
-    for (int k = 0; k < 7; ++k) l.outputBuses.add (juce::AudioChannelSet::disabled());   // 1.2.0 per-voice outputs (off)
+    for (int k = 0; k < siren::kNumAuxOuts; ++k) l.outputBuses.add (juce::AudioChannelSet::disabled());   // per-voice outputs (off)
     return l;
 }
 
@@ -197,7 +198,7 @@ void testParameters()
     section ("Parameters and bindings");
     SirenProcessor p;
     const int n = p.getParameters().size();
-    CHECK (n == 82, "parameter count %d (59 in 1.1, 23 appended in 1.2.0)", n);
+    CHECK (n == 94, "parameter count %d (59 in 1.1, 23 appended in 1.2.0, 12 in 1.3.0)", n);
     CHECK (p.getNumBindings() == n, "every parameter is bound to the engine (%d of %d)", p.getNumBindings(), n);
 
     juce::StringArray ids;
@@ -1607,7 +1608,7 @@ void testMotion()
         l.outputBuses.getReference (1) = juce::AudioChannelSet::stereo();
         l.outputBuses.getReference (5) = juce::AudioChannelSet::mono();
         CHECK (q.checkBusesLayoutSupported (l), "stereo Voice 1 + mono Undertone outputs accepted");
-        CHECK (q.getBusCount (false) == 8, "8 output buses: main + Voice 1-4, Undertone, Double, Siren (%d)", q.getBusCount (false));
+        CHECK (q.getBusCount (false) == 9, "9 output buses: main + Voice 1-4, Undertone, Double, Siren, Vocoder (%d)", q.getBusCount (false));
         for (int b = 1; b < q.getBusCount (false); ++b)
             CHECK (! q.getBus (false, b)->isEnabled(), "extra output %d is off by default", b);
         l.outputBuses.getReference (2) = juce::AudioChannelSet::create5point1();
@@ -1723,6 +1724,216 @@ void testMotion()
     }
 }
 
+// --- 1.3.0: MIDI out, the Vocoder output, Undo/Redo, Ripple's Motion lock, favourites ----------
+/** Sings `blocks` of a vowel and collects the MIDI Siren sends (note, velocity; 0 = off). */
+std::vector<juce::MidiMessage> singForMidi (SirenProcessor& p, int blocks, Vowel& v)
+{
+    std::vector<juce::MidiMessage> out;
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        for (int s = 0; s < 512; ++s) { const float x = v.next(); buf.setSample (0, s, x); buf.setSample (1, s, x); }
+        juce::MidiBuffer midi;
+        if (b == 0) midi.addEvent (juce::MidiMessage::controllerEvent (1, 74, 10), 0);   // input that must not come back out
+        p.processBlock (buf, midi);
+        for (const auto m : midi) out.push_back (m.getMessage());
+    }
+    return out;
+}
+
+void test13()
+{
+    section ("1.3.0: MIDI out");
+    {
+        SirenProcessor q;
+        CHECK (q.producesMidi() && q.acceptsMidi(), "Siren takes and sends MIDI");
+    }
+    {
+        auto p = prepared();
+        setPlain (*p, P::follow, (float) siren::Follow::Key);
+        setPlain (*p, P::voices, 2.0f);
+        Vowel v;
+        const auto off = singForMidi (*p, 60, v);
+        CHECK (off.empty(), "off: nothing goes out, not even the MIDI that came in (%d)", (int) off.size());
+        setPlain (*p, P::midiOut, 1.0f);
+        setPlain (*p, P::midiOutChannel, 4.0f);   // a choice: index 4 is channel 5
+        const auto on = singForMidi (*p, 60, v);
+        int ons = 0, wrongChannel = 0, ccs = 0;
+        for (const auto& m : on)
+        {
+            if (m.isNoteOn()) { ++ons; wrongChannel += m.getChannel() != 5; }
+            if (m.isController()) ++ccs;
+        }
+        CHECK (ons == 2 && wrongChannel == 0 && ccs == 0, "on: the two harmony notes, on channel 5 (%d notes, %d elsewhere)", ons, wrongChannel);
+        setPlain (*p, P::midiOutChannel, 8.0f);
+        const auto moved = singForMidi (*p, 20, v);
+        bool offOn5 = false;
+        for (const auto& m : moved) offOn5 |= m.isNoteOff() && m.getChannel() == 5;
+        setPlain (*p, P::midiOut, 0.0f);
+        const auto stop = singForMidi (*p, 20, v);
+        int offs = 0;
+        for (const auto& m : stop) offs += m.isNoteOff();
+        CHECK (offOn5 || offs >= 2, "notes end on the channel they started on");
+        int sounding = 0;
+        for (const auto* list : { &on, &moved, &stop })
+            for (const auto& m : *list) sounding += m.isNoteOn() ? 1 : m.isNoteOff() ? -1 : 0;
+        CHECK (sounding == 0, "switching it off ends every note (%d left)", sounding);
+        juce::MemoryBlock blob;
+        setPlain (*p, P::midiOut, 1.0f);
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("siren-midiout-test");
+        dir.deleteRecursively();
+        p->getPresets().setUserPresetDirectory (dir);
+        p->getPresets().saveUser ("Routed");
+        setPlain (*p, P::midiOut, 0.0f);
+        p->loadUserPreset (p->getPresets().userPresets()[0]);
+        CHECK (plain (*p, P::midiOut) < 0.5f, "MIDI out is routing: a preset never switches it");
+        dir.deleteRecursively();
+    }
+
+    section ("1.3.0: the Vocoder output");
+    {
+        auto run = [] (bool bus, std::vector<double>& e)
+        {
+            auto p = std::make_unique<SirenProcessor>();
+            auto l = layout (juce::AudioChannelSet::stereo());
+            if (bus) l.outputBuses.getReference (8) = juce::AudioChannelSet::stereo();   // Vocoder
+            const bool ok = p->setBusesLayout (l);
+            p->prepareToPlay (48000.0, 512);
+            setPlain (*p, P::follow, (float) siren::Follow::Key);
+            setPlain (*p, P::voices, 1.0f);
+            setPlain (*p, P::level (0), 0.0f);   // the Vocoder alone (it plays the lead's note)
+            setPlain (*p, P::mix, 100.0f);
+            setPlain (*p, P::vocLevel, 100.0f);
+            p->setMultiOut (bus);
+            Vowel v;
+            e = singMulti (*p, 160, v);
+            return ok;
+        };
+        std::vector<double> main, routed;
+        CHECK (run (false, main) && run (true, routed), "the host can enable the Vocoder output");
+        CHECK (main[0] > 1.0, "the Vocoder sings in the main mix (%.3g)", main[0]);
+        CHECK (routed.size() >= 4 && routed[2] > 1.0 && routed[0] < 0.1 * main[0], "routed: on its own output (%.3g), out of the main (%.3g)",
+               routed.size() >= 4 ? routed[2] : 0.0, routed[0]);
+    }
+
+    section ("1.3.0: a 1.2 Pulse pattern gets a Vocoder lane");
+    {
+        auto p = prepared();
+        juce::ValueTree t ("Root");
+        juce::StringArray lanes;
+        for (int l = 0; l < 5; ++l) lanes.add (l == 0 ? "1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0" : "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1");
+        juce::MemoryBlock blob;
+        p->getStateInformation (blob);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (blob.getData(), (int) blob.getSize());
+        auto tree = juce::ValueTree::fromXml (*xml);
+        tree.getOrCreateChildWithName (siren::state::kPulse, nullptr).setProperty (siren::state::kData, lanes.joinIntoString (";"), nullptr);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+        auto q = prepared();
+        q->setStateInformation (old.getData(), (int) old.getSize());
+        const auto pat = q->getPulsePattern();
+        CHECK (pat.step[5] == pat.step[0] && pat.step[0][1] == 0.0f, "the Vocoder lane follows Voice 1");
+    }
+
+    section ("1.3.0: Undo and Redo");
+    {
+        auto p = prepared();
+        auto* lvl = p->getState().getParameter (P::level (0));
+        const float before = lvl->getValue();
+        CHECK (! p->canUndo(), "a new Siren has nothing to undo");
+        lvl->beginChangeGesture(); lvl->setValueNotifyingHost (0.2f); lvl->setValueNotifyingHost (0.3f); lvl->endChangeGesture();
+        CHECK (p->canUndo(), "a knob move is a step");
+        p->undo();
+        CHECK (std::abs (lvl->getValue() - before) < 1.0e-6f && p->canRedo(), "Undo puts it back");
+        p->redo();
+        CHECK (std::abs (lvl->getValue() - 0.3f) < 1.0e-6f, "Redo does it again");
+        lvl->setValueNotifyingHost (0.9f);   // automation: no gesture
+        p->undo();
+        CHECK (std::abs (lvl->getValue() - before) < 1.0e-6f, "automation is not a step (Undo goes back past the knob move)");
+
+        p->redo();
+        const auto snapBefore = plain (*p, P::arrangement);
+        p->setCurrentProgram (3);
+        const auto afterPreset = plain (*p, P::arrangement);
+        p->undo();
+        pumpMessages (60);
+        CHECK (plain (*p, P::arrangement) == snapBefore, "a preset is one step (arrangement %.0f -> %.0f -> %.0f)", snapBefore, afterPreset, plain (*p, P::arrangement));
+        p->ripple (1234);
+        p->undo();
+        pumpMessages (60);
+        CHECK (plain (*p, P::arrangement) == snapBefore, "Ripple is one step");
+        const auto pat = p->getPulsePattern();
+        p->setPulseStep (2, 3, 0.0f);
+        p->undo();
+        CHECK (p->getPulsePattern() == pat, "a Pulse step is one step");
+        setPlain (*p, P::range, 2.0f);
+        p->beginUndoStep(); setPlain (*p, P::range, 0.0f); p->endUndoStep();
+        CHECK (! p->canRedo(), "a setup change is not a step");
+        juce::MemoryBlock blob;
+        p->getStateInformation (blob);
+        p->setStateInformation (blob.getData(), (int) blob.getSize());
+        CHECK (! p->canUndo() && ! p->canRedo(), "loading a session starts the history over");
+        for (int i = 0; i < 130; ++i) { lvl->beginChangeGesture(); lvl->setValueNotifyingHost ((float) (i % 10) / 10.0f + 0.05f); lvl->endChangeGesture(); }
+        int depth = 0;
+        while (p->canUndo() && depth < 1000) { p->undo(); ++depth; }
+        CHECK (depth == 100, "the history keeps the last 100 steps (%d)", depth);
+    }
+
+    section ("1.3.0: Ripple's Motion section");
+    {
+        auto p = prepared();
+        p->setGroupLocked (SirenProcessor::GMotion, true);
+        const auto pat = p->getPulsePattern();
+        std::vector<float> motion;
+        auto grab = [&] { std::vector<float> m; for (auto id : { P::pulseOn, P::underLevel, P::throwLevel, P::vocLevel, P::autoFormant, P::pulseMode }) m.push_back (plain (*p, id)); return m; };
+        motion = grab();
+        for (int i = 0; i < 12; ++i) p->ripple (100 + i);
+        CHECK (grab() == motion && p->getPulsePattern() == pat, "locked: Ripple leaves Motion alone");
+        p->setGroupLocked (SirenProcessor::GMotion, false);
+        bool moved = false;
+        for (int i = 0; i < 12 && ! moved; ++i) { p->ripple (200 + i); moved = grab() != motion; }
+        CHECK (moved, "unlocked: Ripple rolls it");
+        CHECK (SirenProcessor::groupName (SirenProcessor::GMotion) == "Motion", "the lock is called Motion");
+        float worst = 0.0f;
+        for (int i = 0; i < 20; ++i) { p->ripple (300 + i); worst = std::max (worst, plain (*p, P::vocLevel)); }
+        CHECK (worst <= 40.0f, "and keeps the Vocoder modest (at most %.0f%%)", worst);
+    }
+
+    section ("1.3.0: the preset browser and favourites");
+    {
+        auto p = prepared();
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("siren-fav-test");
+        dir.deleteRecursively();
+        p->getPresets().setUserPresetDirectory (dir);
+        p->getPresets().saveUser ("My Hook");
+        siren::ui::PresetBrowser b (*p);
+        CHECK (b.getNumShown() == p->getNumPrograms() + 1, "every preset is listed, user presets too (%d)", b.getNumShown());
+        b.setSearch ("trance");
+        CHECK (b.getNumShown() == 1 && b.shownName (0) == "Trance Gate Choir", "search filters as you type (%d: %s)", b.getNumShown(), b.shownName (0).toRawUTF8());
+        b.setSearch ("motion");
+        const int motion = b.getNumShown();
+        CHECK (motion == 8, "a category name finds its presets (%d)", motion);
+        b.toggleStar (0);
+        b.toggleStar (1);
+        b.setSearch ("");
+        b.setStarredOnly (true);
+        CHECK (b.getNumShown() == 2, "STARRED shows the two starred presets (%d)", b.getNumShown());
+        CHECK (dir.getChildFile ("Favourites.txt").loadFileAsString().contains ("factory:Motion/"), "stars are kept beside the user presets");
+        siren::ui::PresetBrowser again (*p);
+        again.setStarredOnly (true);
+        CHECK (again.getNumShown() == 2, "and come back next time");
+        again.loadShown (0);
+        CHECK (p->getPresets().currentPresetName().endsWith (again.shownName (0)), "clicking one loads it (%s)", p->getPresets().currentPresetName().toRawUTF8());
+        again.toggleStar (0);
+        CHECK (again.getNumShown() == 1, "a star can be taken away");
+        b.setStarredOnly (false);
+        b.setSearch ("my hook");
+        b.loadShown (0);
+        CHECK (p->getPresets().currentPresetName() == "My Hook", "a user preset loads from the browser");
+        dir.deleteRecursively();
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -1770,6 +1981,7 @@ int main()
     testDrumSidechainWithLink();
     testScaleSelector();
     testMotion();
+    test13();
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

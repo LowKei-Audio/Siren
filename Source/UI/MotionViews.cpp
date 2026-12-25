@@ -7,7 +7,7 @@ namespace siren::ui
 {
 namespace
 {
-    const char* kLaneNames[kPulseLanes] = { "VOICE 1", "VOICE 2", "VOICE 3", "VOICE 4", "UNDER" };
+    const char* kLaneNames[kPulseLanes] = { "VOICE 1", "VOICE 2", "VOICE 3", "VOICE 4", "UNDER", "VOCODER" };
 
     void setParam (ParamContext& ctx, const char* id, float plain)
     {
@@ -88,6 +88,7 @@ void PulseGrid::mouseDown (const juce::MouseEvent& e)
     dragStep = s;
     dragMoved = false;
     dragStartLevel = proc.getPulsePattern().step[(size_t) l][(size_t) s];
+    proc.beginUndoStep();   // the whole click or drag is one Undo step
 }
 
 void PulseGrid::mouseDrag (const juce::MouseEvent& e)
@@ -109,6 +110,7 @@ void PulseGrid::mouseUp (const juce::MouseEvent&)
 {
     // A click without a drag opens or closes the step.
     if (dragLane >= 0 && ! dragMoved) proc.setPulseStep (dragLane, dragStep, dragStartLevel > 0.0f ? 0.0f : 1.0f);
+    if (dragLane >= 0) proc.endUndoStep();
     dragLane = dragStep = -1;
     repaint();
 }
@@ -126,12 +128,14 @@ PulsePatterns::PulsePatterns (SirenProcessor& p, ParamContext& c) : proc (p), ct
     {
         if (updating) return;
         const int id = getSelectedId();
-        if (id == 1) { setParam (ctx, pid::pulseOn, 0.0f); return; }
-        if (id >= 10 && id < 10 + kNumPulsePresets)
+        proc.beginUndoStep();   // the pattern and Pulse on/off are one Undo step
+        if (id == 1) setParam (ctx, pid::pulseOn, 0.0f);
+        else if (id >= 10 && id < 10 + kNumPulsePresets)
         {
             proc.setPulsePattern (pulsePreset (id - 10));
             setParam (ctx, pid::pulseOn, 1.0f);
         }
+        proc.endUndoStep();
     };
     refresh();
 }

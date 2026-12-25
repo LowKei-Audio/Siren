@@ -47,7 +47,7 @@ class SirenProcessor final : public juce::AudioProcessor,
 {
 public:
     /** Ripple randomizer groups (each can be locked). */
-    enum Group : int { GHarmony = 0, GVoices, GEnsemble, GDouble, GSiren, GStack, kNumGroups };
+    enum Group : int { GHarmony = 0, GVoices, GEnsemble, GDouble, GSiren, GStack, GMotion, kNumGroups };   // GMotion: 1.3.0
     static juce::String groupName (int group);
 
     SirenProcessor();
@@ -70,7 +70,7 @@ public:
     // Info
     const juce::String getName() const override { return JucePlugin_Name; }
     bool   acceptsMidi() const override  { return true; }    // MIDI Chord / MIDI Notes, MIDI learn
-    bool   producesMidi() const override { return false; }
+    bool   producesMidi() const override { return true; }   // 1.3.0: MIDI out (silent unless switched on)
     bool   isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 20.0; }   // the longest Veil
 
@@ -154,6 +154,21 @@ public:
     bool isGroupLocked (int group) const noexcept { return (lockMask.load() >> group) & 1; }
     void setGroupLocked (int group, bool locked) noexcept;
 
+    // --- 1.3.0 Undo / Redo (message thread) ---
+    // Every change you make is one step: a knob or button gesture, a preset, A/B, Ripple, a
+    // Pulse pattern or step. Host automation and MIDI learn are not steps. The history is not
+    // saved with the session.
+    bool canUndo() const noexcept { return ! historyStale.load() && ! undoStack.empty(); }
+    bool canRedo() const noexcept { return ! historyStale.load() && ! redoStack.empty(); }
+    void undo();
+    void redo();
+    /** Groups everything until the matching endUndoStep() into one step (nests). */
+    void beginUndoStep();
+    void endUndoStep();
+    /** Bumps on every change to the history (the editor refreshes its buttons from it). */
+    int getUndoGeneration() const noexcept { return undoGeneration; }
+    void clearUndoHistory() { undoStack.clear(); redoStack.clear(); ++undoGeneration; }
+
     /** Number of parameter -> engine bindings (tests check it matches every parameter). */
     int getNumBindings() const noexcept { return (int) bindings.size(); }
 
@@ -174,6 +189,31 @@ private:
     siren::link::Mapping linkMap;
     siren::link::Reader linkReader { linkMap };
     std::atomic<int> linkChannelWanted { 1 };
+    // 1.3.0 Undo
+    struct Snapshot { std::vector<float> values; siren::PulsePattern pulse; bool operator== (const Snapshot& o) const { return values == o.values && pulse == o.pulse; } };
+    Snapshot captureSnapshot() const;
+    void applySnapshot (const Snapshot& s);
+    void commitUndo (Snapshot before);
+    std::vector<Snapshot> undoStack, redoStack;
+    Snapshot undoBefore;
+    int undoDepth = 0, gestureDepth = 0, undoGeneration = 0;
+    bool applyingUndo = false;
+    std::atomic<bool> historyStale { false };
+    void dropStaleHistory();
+    static constexpr size_t kMaxUndo = 100;
+    void gestureBegan (int index);
+    void gestureEnded (int index);
+    struct GestureListener final : juce::AudioProcessorListener
+    {
+        explicit GestureListener (SirenProcessor& o) : owner (o) {}
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int i) override { owner.gestureBegan (i); }
+        void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int i) override { owner.gestureEnded (i); }
+        SirenProcessor& owner;
+    } gestures { *this };
+    int midiChannelSent = 1;   // audio thread: the channel the sounding notes went out on
+
     // 1.2.0
     std::atomic<bool> multiOutWanted { false }, holdToggleRequested { false };
     std::array<std::atomic<float>, siren::kPulseLanes * siren::kPulseSteps> pulseSteps {};

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Siren VERSION 1.2.0 LANGUAGES C CXX)
+project(Siren VERSION 1.3.0 LANGUAGES C CXX)
 
 # Product identity, shared by the plug-in and the plug-in tests (so the tests check the real values).
 set(SIREN_PRODUCT_NAME "Siren")
@@ -108,6 +108,7 @@ if(SIREN_BUILD_PLUGIN)
         Source/UI/SirenSongView.cpp
         Source/UI/ModuleViews.cpp
         Source/UI/MotionViews.cpp
+        Source/UI/PresetBrowser.cpp
         Source/UI/AuditionStrip.cpp)
 
     juce_add_plugin(Siren
@@ -120,7 +121,7 @@ if(SIREN_BUILD_PLUGIN)
         FORMATS                   VST3 Standalone
         IS_SYNTH                  FALSE
         NEEDS_MIDI_INPUT          TRUE              # MIDI Chord / MIDI Notes modes + MIDI learn
-        NEEDS_MIDI_OUTPUT         FALSE
+        NEEDS_MIDI_OUTPUT         TRUE              # 1.3.0: the harmonies as MIDI notes (off by default)
         IS_MIDI_EFFECT            FALSE
         EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         VST3_CATEGORIES           Fx Pitch Shift

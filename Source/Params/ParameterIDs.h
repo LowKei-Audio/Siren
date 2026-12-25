@@ -83,8 +83,21 @@ inline constexpr const char* throwTone   = "throw_tone";
 inline constexpr const char* throwPing   = "throw_pingpong";
 inline constexpr const char* throwWord   = "throw_word";
 inline constexpr const char* throwNow    = "throw_now";       // THROW (performance: a rising edge throws)
-/** Throw send of a Pulse lane: Voices 1-4 ("v1_throw".."v4_throw") and the Undertone. */
-inline juce::String throwSend (int lane) { return lane < 4 ? voiceId (lane, "throw") : juce::String ("under_throw"); }
+/** Throw send of a Pulse lane: Voices 1-4 ("v1_throw".."v4_throw"), the Undertone and (1.3.0) the Vocoder. */
+inline juce::String throwSend (int lane) { return lane < 4 ? voiceId (lane, "throw") : juce::String (lane == 4 ? "under_throw" : "voc_throw"); }
+
+// --- 1.3.0 -----------------------------------------------------------------------------------
+inline constexpr const char* autoFormant = "auto_formant";    // voices above the lead lighter, below darker
+inline constexpr const char* pulseMode   = "pulse_mode";      // Gate or Arp
+inline constexpr const char* arpOrder    = "arp_order";
+inline constexpr const char* arpGate     = "arp_gate";        // note length within a step
+inline constexpr const char* vocLevel    = "voc_level";       // Vocoder
+inline constexpr const char* vocCarrier  = "voc_carrier";
+inline constexpr const char* vocBands    = "voc_bands";
+inline constexpr const char* vocFormant  = "voc_formant";
+inline constexpr const char* vocSibilance= "voc_sibilance";
+inline constexpr const char* midiOut     = "midi_out";        // MIDI out of the harmonies
+inline constexpr const char* midiOutChannel = "midi_out_channel";
 
 /** MIDI notes that play Siren instead of being sung (1.2.0): below every harmony note. */
 inline constexpr int kHoldNote = 24, kThrowNote = 26;   // C0 and D0 (middle C = C4 = 60)
@@ -94,7 +107,8 @@ inline constexpr int kHoldNote = 24, kThrowNote = 26;   // C0 and D0 (middle C =
 inline bool isPerformance (const juce::String& id) { return id == hold || id == throwNow; }
 
 /** True for parameters that describe the setup rather than the sound (the singer's range and
-    the tracker's sensitivity): presets, A/B, morph and Ripple leave them alone. (Latency is a
+    the tracker's sensitivity; 1.3.0: MIDI out and its channel): presets, A/B, morph, Ripple
+    and Undo leave them alone. (Latency is a
     session setting, not a parameter: the host must be told when it changes.) */
-inline bool isSetup (const juce::String& id) { return id == range || id == sensitivity; }
+inline bool isSetup (const juce::String& id) { return id == range || id == sensitivity || id == midiOut || id == midiOutChannel; }
 } // namespace siren::pid

@@ -136,6 +136,13 @@ SirenEditor::SirenEditor (SirenProcessor& p)
     knob (P::throwLevel, "Throw", S::Medium);
     knob (P::throwFeedback, "Feedback");
     knob (P::throwTone, "Tone");
+    // 1.3.0
+    knob (P::autoFormant, "Auto Formant");
+    knob (P::arpGate, "Arp Gate");
+    knob (P::vocLevel, "Vocoder", S::Medium);
+    knob (P::vocFormant, "Formant");
+    knob (P::vocSibilance, "Sibilance");
+    knob (P::throwSend (5), "Throw");
 
     // --- Toggles and selectors ---
     auto add = [this] (auto* c) { others.emplace_back (c); canvas.addChildComponent (c); return c; };
@@ -172,6 +179,20 @@ SirenEditor::SirenEditor (SirenProcessor& p)
     underOctave = add (new Selector (ctx, P::underOctave));
     throwTime   = add (new Selector (ctx, P::throwTime));
     throwWord   = add (new Selector (ctx, P::throwWord));
+    // 1.3.0
+    pulseMode   = add (new Selector (ctx, P::pulseMode));
+    arpOrder    = add (new Selector (ctx, P::arpOrder));
+    vocCarrier  = add (new Selector (ctx, P::vocCarrier));
+    vocBands    = add (new Selector (ctx, P::vocBands));
+    midiChannel = add (new Selector (ctx, P::midiOutChannel));
+    midiOutLed  = add (new LedToggle (ctx, P::midiOut, "MIDI OUT", pl.gold));
+    pulseMode->setTooltip ("Gate: each lane chops its voice. Arp: the voices play one at a time, one per step");
+    arpOrder->setTooltip ("Arp order: Up and Down by pitch, Up-Down, Random (never the same voice twice), Played (Voice 1, 2, 3, 4)");
+    vocCarrier->setTooltip ("Vocoder carrier: the synth your voice shapes");
+    vocBands->setTooltip ("Vocoder bands: fewer is smoother and more robotic, more is clearer");
+    midiChannel->setTooltip ("MIDI out channel");
+    midiOutLed->setTooltip ("MIDI out: sends the notes the harmonies and the Undertone sing, so a synth can play them too "
+                            "(FL Studio: route Siren's MIDI output port to the synth)");
     pulseRate->setTooltip ("Pulse step length: 16 steps of 1/8, 1/16, 1/16 triplets or 1/32");
     underOctave->setTooltip ("Undertone: one or two octaves under the lead");
     throwTime->setTooltip ("Throw echo time");
@@ -209,12 +230,12 @@ SirenEditor::SirenEditor (SirenProcessor& p)
             g.setColour (colours.textDim);
             g.setFont (Theme::labelFont (11.0f));
             const float h = proc.getEngine().getHoldAmount();
-            g.drawFittedText (h > 0.999f ? "HOLDING: the harmonies are frozen" : h > 0.0f ? "FADING" : "Sing, then press HOLD to freeze the chord",
-                              juce::Rectangle<int> (892, 616, 360, 20), juce::Justification::centredLeft, 1);
-            g.drawFittedText ("MIDI note C0 toggles Hold, D0 throws.", juce::Rectangle<int> (892, 596, 360, 20), juce::Justification::centredLeft, 1);
-            g.drawFittedText (proc.isMultiOut() ? "Turn on Siren's extra outputs in your DAW: each one takes its layer out of the main mix."
-                                                : "Off: the main output has everything.",
-                              juce::Rectangle<int> (984, 706, 272, 56), juce::Justification::topLeft, 3, 1.0f);
+            g.drawFittedText (h > 0.999f ? "HOLDING" : h > 0.0f ? "FADING" : "Sing, then HOLD",
+                              juce::Rectangle<int> (888, 600, 160, 18), juce::Justification::centred, 1);
+            g.drawFittedText ("MIDI C0 holds, D0 throws", juce::Rectangle<int> (888, 618, 160, 18), juce::Justification::centred, 1);
+            g.drawFittedText (proc.isMultiOut() ? "Each output your DAW turns on takes its layer out of the main mix."
+                                                : "Multi-Out off: the main output has everything.",
+                              juce::Rectangle<int> (982, 716, 276, 44), juce::Justification::topLeft, 2, 1.0f);
         }
         if (vocalPlayer == nullptr)
         {
@@ -285,7 +306,9 @@ juce::Colour SirenEditor::accentFor (const juce::String& id) const
 {
     const auto& p = pal();
     if (id.endsWith ("_throw") || id.startsWith ("throw_")) return p.cyan;   // 1.2.0
-    if (id.startsWith ("pulse_")) return p.teal;
+    if (id.startsWith ("pulse_") || id.startsWith ("arp_")) return p.teal;
+    if (id.startsWith ("voc_")) return p.violet;   // 1.3.0
+    if (id == P::autoFormant) return p.teal;
     if (id.startsWith ("under_")) return p.violet;
     if (id.startsWith ("hold")) return p.magenta;
     if (id.startsWith ("double_")) return p.cyan;
@@ -455,16 +478,16 @@ void SirenEditor::layoutPro()
         placeKnobRow ({ P::formant (v), P::shift (v) }, { vp.getX() + 6, vp.getY() + 138, 296, 70 });
     }
 
-    // --- Row D: Ensemble, Double, Siren, Stack ---
-    auto en = panel (12, 652, 230, 116, "Ensemble", p.teal);
-    placeKnobRow ({ P::humanize, P::choir, P::character }, { en.getX() + 4, en.getY() + 26, 222, 86 });
+    // --- Row D: Ensemble (1.3.0: with Auto Formant), Double, Siren, Stack ---
+    auto en = panel (12, 652, 316, 116, "Ensemble", p.teal);
+    placeKnobRow ({ P::humanize, P::choir, P::character, P::autoFormant }, { en.getX() + 4, en.getY() + 26, 308, 86 });
 
-    auto db = panel (250, 652, 300, 116, "Double", p.cyan);
-    placeKnobRow ({ P::dblLevel, P::dblDetune, P::dblDelay, P::dblSpread }, { db.getX() + 4, db.getY() + 26, 292, 86 });
+    auto db = panel (336, 652, 272, 116, "Double", p.cyan);
+    placeKnobRow ({ P::dblLevel, P::dblDetune, P::dblDelay, P::dblSpread }, { db.getX() + 4, db.getY() + 26, 264, 86 });
 
-    auto sr = panel (558, 652, 390, 116, "Siren", p.magenta);
-    place (*sirenPitch, { sr.getRight() - 140, sr.getY() + 4, 130, 22 });
-    placeKnobRow ({ P::sirenLevel, P::sirenAir, P::sirenDrift, P::sirenSpace, P::sirenHaunt }, { sr.getX() + 4, sr.getY() + 26, 382, 86 });
+    auto sr = panel (616, 652, 332, 116, "Siren", p.magenta);
+    place (*sirenPitch, { sr.getRight() - 130, sr.getY() + 4, 120, 22 });
+    placeKnobRow ({ P::sirenLevel, P::sirenAir, P::sirenDrift, P::sirenSpace, P::sirenHaunt }, { sr.getX() + 4, sr.getY() + 26, 324, 86 });
 
     auto sk = panel (956, 652, 312, 116, "Stack", p.fire);
     placeKnobRow ({ P::stackLevel, P::stackLowCut, P::stackAir, P::stackGlue, P::stackWidth }, { sk.getX() + 4, sk.getY() + 26, 304, 86 });
@@ -476,16 +499,26 @@ void SirenEditor::layoutMotion()
 
     // --- Pulse: the step grid, its pattern, rate and feel ---
     auto pu = panel (12, 432, 856, 212, "Pulse", p.teal);
+    place (*pulseMode, { pu.getX() + 96, pu.getY() + 3, 78, 24 });     // 1.3.0: Gate or Arp
+    place (*arpOrder, { pu.getX() + 180, pu.getY() + 3, 96, 24 });
     place (*pulseOn, { pu.getX() + 370, pu.getY() + 4, 54, 22 });
     place (patterns, { pu.getX() + 432, pu.getY() + 3, 160, 24 });
     place (*pulseRate, { pu.getX() + 600, pu.getY() + 3, 96, 24 });
     place (pulseGrid, { pu.getX() + 10, pu.getY() + 32, 604, 172 });
-    placeKnobRow ({ P::pulseSwing, P::pulseSmooth, P::pulseDepth }, { pu.getX() + 620, pu.getY() + 60, 230, 120 });
+    placeKnobRow ({ P::pulseSwing, P::pulseSmooth }, { pu.getX() + 620, pu.getY() + 30, 230, 86 });
+    placeKnobRow ({ P::pulseDepth, P::arpGate }, { pu.getX() + 620, pu.getY() + 118, 230, 86 });
 
     // --- Hold ---
-    auto ho = panel (876, 432, 392, 212, "Hold", p.magenta);
-    place (*holdButton, { ho.getX() + 16, ho.getY() + 44, 170, 60 });
-    placeKnobRow ({ P::holdLevel }, { ho.getX() + 220, ho.getY() + 30, 150, 110 });
+    auto ho = panel (876, 432, 180, 212, "Hold", p.magenta);
+    place (*holdButton, { ho.getX() + 14, ho.getY() + 32, 152, 44 });
+    placeKnobRow ({ P::holdLevel }, { ho.getX() + 30, ho.getY() + 80, 120, 84 });
+
+    // --- Vocoder (1.3.0) ---
+    auto vo = panel (1064, 432, 204, 212, "Vocoder", p.violet);
+    place (*vocCarrier, { vo.getX() + 10, vo.getY() + 30, 90, 22 });
+    place (*vocBands, { vo.getX() + 106, vo.getY() + 30, 88, 22 });
+    placeKnobRow ({ P::vocLevel, P::vocFormant }, { vo.getX() + 4, vo.getY() + 56, 196, 76 });
+    placeKnobRow ({ P::vocSibilance, P::throwSend (5) }, { vo.getX() + 4, vo.getY() + 134, 196, 76 });
 
     // --- Undertone ---
     auto un = panel (12, 652, 380, 116, "Undertone", p.violet);
@@ -504,7 +537,18 @@ void SirenEditor::layoutMotion()
 
     // --- Outputs ---
     auto ou = panel (968, 652, 300, 116, "Outputs", p.gold);
-    place (multiOut, { ou.getX() + 12, ou.getY() + 30, 150, 24 });
+    place (multiOut, { ou.getX() + 12, ou.getY() + 30, 130, 24 });
+    place (*midiOutLed, { ou.getX() + 150, ou.getY() + 31, 84, 22 });   // 1.3.0
+    place (*midiChannel, { ou.getX() + 238, ou.getY() + 30, 54, 24 });
+}
+
+bool SirenEditor::keyPressed (const juce::KeyPress& key)
+{
+    // 1.3.0 Undo / Redo. (Some hosts keep these keys for themselves; the header's arrows always work.)
+    const auto m = key.getModifiers();
+    if (m.isCommandDown() && key.getKeyCode() == 'Z') { m.isShiftDown() ? proc.redo() : proc.undo(); header.refresh(); return true; }
+    if (m.isCommandDown() && key.getKeyCode() == 'Y') { proc.redo(); header.refresh(); return true; }
+    return false;
 }
 
 void SirenEditor::updateContextVisibility()
@@ -536,6 +580,15 @@ void SirenEditor::updateContextVisibility()
     dim (sirenPitch, sirenOn);
     const bool doubleOn = ctx.param (P::dblLevel)->getValue() > 0.0f;
     for (auto id : { P::dblDetune, P::dblDelay, P::dblSpread }) dim (knobs[id].get(), doubleOn);
+    // 1.3.0
+    const bool arp = value (P::pulseMode) == 1;
+    dim (arpOrder, arp);
+    dim (knobs[P::arpGate].get(), arp);
+    const bool vocOn = ctx.param (P::vocLevel)->getValue() > 0.0f;
+    for (const juce::String id : { juce::String (P::vocFormant), juce::String (P::vocSibilance), P::throwSend (5) }) dim (knobs[id].get(), vocOn);
+    dim (vocCarrier, vocOn);
+    dim (vocBands, vocOn);
+    dim (midiChannel, value (P::midiOut) != 0);
 }
 
 bool SirenEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -582,7 +635,7 @@ void SirenEditor::timerCallback()
         sing[4] = v (P::underLevel) > 0.0f;
         pulseGrid.refresh (proc.getEngine().getPulseStep(), sing);
     }
-    if (proMode && motion) canvas.repaint (juce::Rectangle<int> (884, 590, 380, 50));
+    if (proMode && motion) canvas.repaint (juce::Rectangle<int> (884, 596, 172, 44));
     if (vocalPlayer != nullptr && vocalPlayer->isVisible()) { vocalPlayer->refresh(); beatPlayer->refresh(); }
     for (juce::Component* c : std::initializer_list<juce::Component*> { &song, &ribbon, &mapLane, &meters })
         if (c->isVisible()) c->repaint();

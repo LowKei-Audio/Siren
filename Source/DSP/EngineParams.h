@@ -80,12 +80,24 @@ struct EngineParams
     int throwTime = 4, throwWord = 1;     // 1/4 note echoes of a 1/8 note word
     float throwFeedback = 0.45f, throwTone = 0.5f;
     bool throwPingPong = true;
-    std::array<float, kPulseLanes> throwSend { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f };
+    std::array<float, kPulseLanes> throwSend { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.5f };
+
+    // --- 1.3.0 (every one starts off: a 1.2 session renders bit for bit) ---
+    float autoFormant = 0.0f;             // 0..1: voices above the lead lighter, below darker
+    int pulseMode = 0;                    // 0 Gate, 1 Arp
+    int arpOrder = 0;                     // Up, Down, Up-Down, Random, Played
+    float arpGate = 0.8f;                 // note length within a step
+    float vocLevel = 0.0f;                // Vocoder (0 = off)
+    int vocCarrier = 0;                   // Saw, Square, Choir
+    int vocBands = 1;                     // 8, 16, 24, 32
+    float vocFormant = 0.0f, vocSibilance = 0.5f;
+    bool midiOut = false;                 // MIDI out of the harmonies
+    int midiOutChannel = 1;               // 1..16
 };
 
-/** 1.2.0 per-voice outputs, in bus order after the main output. */
-inline constexpr int kNumAuxOuts = 7;   // Voice 1-4, Undertone, Double, Siren
-inline constexpr int kAuxUnder = 4, kAuxDouble = 5, kAuxSiren = 6;
+/** Per-voice outputs, in bus order after the main output (1.2.0; the Vocoder in 1.3.0). */
+inline constexpr int kNumAuxOuts = 8;   // Voice 1-4, Undertone, Double, Siren, Vocoder
+inline constexpr int kAuxUnder = 4, kAuxDouble = 5, kAuxSiren = 6, kAuxVocoder = 7;
 struct AuxOut
 {
     std::array<float*, kNumAuxOuts> l {}, r {};   // nullptr: not in use (that layer stays in the main out)

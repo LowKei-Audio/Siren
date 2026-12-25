@@ -4,6 +4,8 @@ namespace siren
 {
 namespace
 {
+    float midiToHz (float m) noexcept { return 440.0f * std::exp2 ((m - 69.0f) / 12.0f); }
+
     /** Names a held-note set as a chord when it matches a template exactly (for the display). */
     int nameChord (Mask pcs) noexcept
     {
@@ -24,6 +26,8 @@ void SirenEngine::prepare (double sr)
     freezer.prepare (sr);
     throws.prepare (sr);
     throwAmt.prepare (sr, 0.03);
+    vocoder.prepare (sr);
+    vocAmt.prepare (sr, 0.03);
     for (auto& d : auxDelay) d.prepare ((int) (sr * 0.01) + 8);   // more than the Heat Shield lookahead
     shield.prepare (sr);
     clock.prepare (sr);
@@ -88,6 +92,11 @@ void SirenEngine::reset() noexcept
     transitionWanted = false;
     fade = 1.0f;
     absSample = 0;
+    // 1.3.0 MIDI out: anything still sounding is let go at once (nothing is left hanging).
+    midiHead = midiTail = 0;
+    for (auto& n : midiSounding) { if (n >= 0) pushMidi (0, n, 0); n = -1; }
+    vocoder.reset();
+    vocAmt.setImmediate (params.vocLevel);
     chordInUse = 0; keyInUse = -1; liveChord = 0; mapKey = -1; mapKeyCountdown = 0; mapKeyDirty = true;
     source = ChordSource::None;
     stackEnv.reset(); veilEnv.reset();
@@ -147,6 +156,7 @@ void SirenEngine::buildVoiceParams() noexcept
     vp.underLevel = clampf (p.underLevel, 0.0f, 1.0f);
     vp.underOctaves = p.underOctaves;
     vp.underFormantSemis = p.underFormant;
+    vp.autoFormant = clampf (p.autoFormant, 0.0f, 1.0f);
 }
 
 void SirenEngine::setHeldNotes (const int* notes, int count) noexcept
@@ -170,6 +180,7 @@ void SirenEngine::finishSoundChange() noexcept
     glueAmt.setImmediate (params.stackGlue);
     inGain.setImmediate (dbToGain (params.inputGainDb));
     throwAmt.setImmediate (params.throwLevel);
+    vocAmt.setImmediate (params.vocLevel);
     veil.reset();   // unheard (fully dry): the new sound starts with a clean space
 }
 
@@ -296,6 +307,8 @@ void SirenEngine::control (const TransportClock& clk, int indexInBlock) noexcept
     pulse.set (params.pulse, params.pulseRate, params.pulseSwing, params.pulseSmoothMs, params.pulseDepth);
     throws.set (pps, params.throwTime, params.throwFeedback, params.throwTone, params.throwPingPong, params.throwWord);
     throwAmt.setTarget (params.throwLevel);
+    vocAmt.setTarget (params.vocLevel);
+    updateArpAndVocoder();
     // A phrase ends when the vocal stops for 90 ms after singing for at least 200 ms.
     const bool voicedNow = voice.getView().voiced;
     const auto rate = (std::int64_t) sampleRate;
@@ -326,6 +339,7 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
     GroupOut groups;
     for (int g = 0; g < kNumGroups; ++g) { groups.l[(size_t) g] = grpL[(size_t) g].data(); groups.r[(size_t) g] = grpR[(size_t) g].data(); }
     int lastStep = -1;
+    blockStartAbs = absSample;
     clock.beginBlock (transport);
     if (clock.startedPlaying()) voice.restartDrifts();   // playback equals bounce
     // After a start, a locate or a loop wrap the listener's window still holds audio from
@@ -387,13 +401,24 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
                 pg = pulse.next (ppqHeardAtGrid + (double) k * ppqPerSampleNow);
                 if (k == 0) lastStep = pulse.stepAt (ppqHeardAtGrid);
             }
-            float harmL = 0.0f, harmR = 0.0f, cutL = 0.0f, cutR = 0.0f, sendL = 0.0f, sendR = 0.0f;
-            for (int g = 0; g < kPulseLanes; ++g)
+            // 1.3.0: the Vocoder (lane 6) is not part of the 1.1 stack: it is added, never subtracted.
+            // Off, its lane is not visited at all (the 1.2 sums stay bit for bit).
+            const bool vocActive = params.vocLevel > 0.0f || vocAmt.getCurrent() > 0.0f;
+            if (vocActive) voc[(size_t) k] = vocAmt.next() * vocoder.process (0.5f * (dl + dr) * inGain.getCurrent());
+            const int lanes = vocActive ? kPulseLanes : kPulseLanesIn12;
+            float harmL = 0.0f, harmR = 0.0f, cutL = 0.0f, cutR = 0.0f, sendL = 0.0f, sendR = 0.0f, vocInL = 0.0f, vocInR = 0.0f;
+            for (int g = 0; g < lanes; ++g)
             {
-                const float gl = grpL[(size_t) g][(size_t) k], gr = grpR[(size_t) g][(size_t) k];
+                const bool isVoc = g == kPulseLanesIn12;
+                const float gl = isVoc ? voc[(size_t) k] : grpL[(size_t) g][(size_t) k];
+                const float gr = isVoc ? voc[(size_t) k] : grpR[(size_t) g][(size_t) k];
                 const float pv = pg[(size_t) g];
-                const int a = g < kNumHarmonies ? g : kAuxUnder;
-                if (routed (a)) { cutL += gl; cutR += gr; }
+                const int a = g < kNumHarmonies ? g : isVoc ? kAuxVocoder : kAuxUnder;
+                if (isVoc)
+                {
+                    if (! routed (a)) { vocInL = pv * gl; vocInR = pv * gr; harmL += vocInL; harmR += vocInR; }
+                }
+                else if (routed (a)) { cutL += gl; cutR += gr; }
                 else
                 {
                     if (pv < 1.0f) { cutL += (1.0f - pv) * gl; cutR += (1.0f - pv) * gr; }
@@ -403,10 +428,12 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
                 sendL += params.throwSend[(size_t) g] * pv * gl;
                 sendR += params.throwSend[(size_t) g] * pv * gr;
             }
+            if (vocActive) { stackInL += vocInL; stackInR += vocInR; }
             if (routed (kAuxDouble)) { cutL += grpL[(size_t) kGroupDouble][(size_t) k]; cutR += grpR[(size_t) kGroupDouble][(size_t) k]; }
             float padL = 0.0f, padR = 0.0f;
             freezer.process (harmL, harmR, params.hold, padL, padR);
             const float hx = freezer.amount();
+            if (k == 0) updateMidi (pg, hx, s);
             if (params.pulseOn || hx > 0.0f || aux != nullptr)
             {
                 stackInL = stackInL - cutL - hx * harmL + params.holdLevel * padL;
@@ -417,14 +444,16 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
             const float ta = throwAmt.next();
             if (aux != nullptr)
             {
-                for (int g = 0; g < kPulseLanes; ++g)
+                for (int g = 0; g < lanes; ++g)
                 {
-                    const int a = g < kNumHarmonies ? g : kAuxUnder;
+                    const bool isVoc = g == kPulseLanesIn12;
+                    const int a = g < kNumHarmonies ? g : isVoc ? kAuxVocoder : kAuxUnder;
                     if (! routed (a)) continue;
                     const float sc = pg[(size_t) g] * (1.0f - hx);
-                    aux->l[(size_t) a][s] = sc * grpL[(size_t) g][(size_t) k];
-                    aux->r[(size_t) a][s] = sc * grpR[(size_t) g][(size_t) k];
+                    aux->l[(size_t) a][s] = sc * (isVoc ? voc[(size_t) k] : grpL[(size_t) g][(size_t) k]);
+                    aux->r[(size_t) a][s] = sc * (isVoc ? voc[(size_t) k] : grpR[(size_t) g][(size_t) k]);
                 }
+                if (! vocActive && routed (kAuxVocoder)) { aux->l[(size_t) kAuxVocoder][s] = 0.0f; aux->r[(size_t) kAuxVocoder][s] = 0.0f; }
                 if (routed (kAuxDouble))
                 {
                     aux->l[(size_t) kAuxDouble][s] = grpL[(size_t) kGroupDouble][(size_t) k];
@@ -524,6 +553,8 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
         }
     }
     pulseStepNow.store (params.pulseOn ? lastStep : -1, std::memory_order_relaxed);
+    arpVoiceNow.store (params.pulseOn && params.pulseMode == 1
+                           ? pulse.arpVoiceAtPpq (ppqHeardAtGrid) : -1, std::memory_order_relaxed);
     holdNow.store (freezer.amount(), std::memory_order_relaxed);
     throwNow.store (throws.isActive() && params.throwLevel > 0.0f, std::memory_order_relaxed);
     for (int k = 0; k < numSamples; ++k) blockPeakOut = std::max ({ blockPeakOut, std::abs (left[k]), std::abs (right[k]) });
@@ -533,6 +564,67 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
     peakOut = blockPeakOut;
     peakSide = blockPeakSide;
     publishVisuals();
+}
+
+// ------------------------------------------------------------------------------- 1.3.0
+void SirenEngine::updateArpAndVocoder() noexcept
+{
+    const auto& view = voice.getView();
+    // Arp: the voices that sing (in the Arrangement, not muted, with a level), by pitch and by number.
+    std::array<int, kNumHarmonies> byNum {}, byPitch {};
+    int n = 0;
+    for (int h = 0; h < kNumHarmonies; ++h)
+        if (h < params.voices && ! params.voice[(size_t) h].mute && params.voice[(size_t) h].level > 0.0f) byNum[(size_t) n++] = h;
+    byPitch = byNum;
+    std::stable_sort (byPitch.begin(), byPitch.begin() + n,
+                      [&view] (int a, int b) { return view.harmPitch[(size_t) a] < view.harmPitch[(size_t) b]; });
+    pulse.setArp (params.pulseMode == 1, params.arpOrder, params.arpGate, byPitch.data(), byNum.data(), n);
+
+    if (params.vocLevel <= 0.0f && vocAmt.getCurrent() <= 0.0f) return;
+    // Vocoder: the chord being sung, the lead and every harmony that sings.
+    vocoder.set (params.vocCarrier, params.vocBands, params.vocFormant, params.vocSibilance);
+    std::array<float, Vocoder::kMaxNotes> hz {}, lv {};
+    int c = 0;
+    if (view.voiced) { hz[(size_t) c] = midiToHz (view.inputPitch); lv[(size_t) c++] = 1.0f; }
+    for (int h = 0; h < kNumHarmonies; ++h)
+        if (view.harmLevel[(size_t) h] > 0.0f) { hz[(size_t) c] = midiToHz (view.harmPitch[(size_t) h]); lv[(size_t) c++] = view.harmLevel[(size_t) h]; }
+    vocoder.setNotes (hz.data(), lv.data(), c);
+}
+
+void SirenEngine::pushMidi (std::int64_t when, int note, int vel) noexcept
+{
+    const int next = (midiHead + 1) % kMidiRing;
+    if (next == midiTail) return;   // full (never in practice: 5 voices, a few events a step)
+    midiRing[(size_t) midiHead] = { when, (std::uint8_t) std::clamp (note, 0, 127), (std::uint8_t) std::clamp (vel, 0, 127) };
+    midiHead = next;
+}
+
+void SirenEngine::updateMidi (const std::array<float, kPulseLanes>& gates, float holdAmount, int indexInBlock) noexcept
+{
+    // Notes change on the 32-sample control grid; each event goes out with the audio it belongs
+    // to (the latency later). While Hold freezes the pad, the notes hold too.
+    (void) indexInBlock;
+    const std::int64_t when = absSample + getLatencySamples();   // absSample: this control step
+    const auto& view = voice.getView();
+    // The lead must be singing: a note starts once the voice is in (envelope above 0.3) and every
+    // note ends when it has gone (below 0.1), so consonants do not retrigger them.
+    if (view.voicedEnv > 0.3f) midiVoiced = true;
+    else if (view.voicedEnv < 0.1f) midiVoiced = false;
+    const bool on = params.midiOut && ! params.bypass && fade > 0.5f && midiVoiced;
+    if (params.midiOut && holdAmount > 0.5f) return;
+    for (int l = 0; l <= kNumHarmonies; ++l)
+    {
+        const bool under = l == kNumHarmonies;
+        const int note = under ? view.underNote : view.harmNote[(size_t) l];
+        const float level = under ? view.underLevel : view.harmLevel[(size_t) l];
+        const float gate = params.pulseOn ? gates[(size_t) l] : 1.0f;
+        const int want = (on && note >= 0 && level > 0.02f && gate > 0.5f) ? note : -1;
+        int& cur = midiSounding[(size_t) l];
+        if (want == cur) continue;
+        if (cur >= 0) pushMidi (when, cur, 0);
+        if (want >= 0) pushMidi (when, want, (int) std::lround (40.0f + 87.0f * std::min (1.0f, level)));
+        cur = want;
+    }
 }
 
 void SirenEngine::publishVisuals() noexcept

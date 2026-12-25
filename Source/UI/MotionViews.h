@@ -1,7 +1,7 @@
 #pragma once
 // 1.2.0 motion views:
 //
-//   PulseGrid     - the Pulse pattern: 5 lanes (Voices 1-4, Undertone) x 16 steps. Click a
+//   PulseGrid     - the Pulse pattern: 6 lanes (Voices 1-4, Undertone, 1.3.0 Vocoder) x 16 steps. Click a
 //                   step to open or close it; drag it up or down for its level. The step being
 //                   heard lights up; lanes whose voice does not sing are dimmed.
 //   PulsePatterns - the pattern menu: Off, the pattern presets, and "Custom" when the steps
@@ -36,7 +36,7 @@ private:
     float dragStartLevel = 0.0f;
     bool dragMoved = false;
     std::array<bool, kPulseLanes> sings {};
-    static constexpr int kLabelW = 64;
+    static constexpr int kLabelW = 72;
 };
 
 class PulsePatterns : public juce::ComboBox
