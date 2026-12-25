@@ -21,6 +21,7 @@
 #include "UI/Controls.h"
 #include "UI/HeaderBar.h"
 #include "UI/ModuleViews.h"
+#include "UI/MotionViews.h"
 #include "UI/SirenSongView.h"
 #include "UI/Telemetry.h"
 
@@ -47,6 +48,8 @@ public:
     /** For tests and screenshots: switch layout and theme without the OS. */
     void setProMode (bool pro);
     void setDarkTheme (bool dark);
+    /** 1.2.0, tests and screenshots: the Pro view's MOTION page. */
+    void setMotionPage (bool m) { motion = m; layout(); }
     juce::Component& getCanvas() noexcept { return canvas; }
     /** Tests: the Scale selector (dimmed when it has no effect). */
     juce::Component* getScaleSelector() noexcept { return scaleSel; }
@@ -58,6 +61,7 @@ private:
     void layout();
     void layoutEasy();
     void layoutPro();
+    void layoutMotion();   // 1.2.0: the Pro view's MOTION page
     void updateContextVisibility();
 
     /** Canvas: hosts every control and paints the panel plates. */
@@ -109,6 +113,17 @@ private:
     std::array<siren::ui::Selector*, siren::kNumHarmonies> intervalSel {};
     std::array<siren::ui::LedToggle*, siren::kNumHarmonies> muteToggle {};
     siren::ui::LedToggle* heatShield = nullptr;
+    // 1.2.0 motion
+    siren::ui::PulseGrid pulseGrid;
+    siren::ui::PulsePatterns patterns;
+    siren::ui::MultiOutToggle multiOut;
+    siren::ui::SwitchButton *holdButton = nullptr, *throwButton = nullptr;
+    siren::ui::LedToggle *pulseOn = nullptr, *throwAuto = nullptr, *throwPing = nullptr;
+    siren::ui::Selector *pulseRate = nullptr, *underOctave = nullptr, *throwTime = nullptr, *throwWord = nullptr;
+    juce::TextButton voicesPage { "VOICES" }, motionPage { "MOTION" };
+    /** The Easy view's how-to, as a tooltip over the Harmony panel's title (1.2.0). */
+    struct HelpSpot : public juce::Component, public juce::SettableTooltipClient {} easyHelp;
+    bool motion = false;   // the Pro view shows MOTION (a view choice, not saved)
     std::array<siren::ui::MiniSlider*, 3> footer {};
 
     juce::TooltipWindow tooltips { this, 600 };

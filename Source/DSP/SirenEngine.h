@@ -55,8 +55,16 @@ public:
     bool isFullyDry() const noexcept { return fade <= 0.0f; }
     void finishSoundChange() noexcept;
 
+    /** `aux` (1.2.0): the per-voice outputs in use. A layer with an output leaves the main out. */
     void process (float* left, float* right, int numSamples, const TransportInfo& transport,
-                  const float* sideL = nullptr, const float* sideR = nullptr) noexcept;
+                  const float* sideL = nullptr, const float* sideR = nullptr, const AuxOut* aux = nullptr) noexcept;
+
+    /** 1.2.0: throws the stack's last word now (THROW button or MIDI). Any thread. */
+    void requestThrow() noexcept { throwRequested.store (true); }
+    /** 1.2.0: the Pulse step being heard (-1: Pulse off), for the editor. */
+    int getPulseStep() const noexcept { return pulseStepNow.load (std::memory_order_relaxed); }
+    float getHoldAmount() const noexcept { return holdNow.load (std::memory_order_relaxed); }
+    bool isThrowing() const noexcept { return throwNow.load (std::memory_order_relaxed); }
 
     /** Voice latency (Live 3 ms or Studio 15 ms) + the Heat Shield lookahead. */
     int getLatencySamples() const noexcept { return voice.getLatency() + shield.getLatencySamples(); }
@@ -98,6 +106,20 @@ private:
     HeatShield shield;
     TransportClock clock;
     VisualState visuals;
+    // 1.2.0 motion
+    PulseGate pulse;
+    Freezer freezer;
+    ThrowBus throws;
+    std::atomic<bool> throwRequested { false }, throwNow { false };
+    std::atomic<int> pulseStepNow { -1 };
+    std::atomic<float> holdNow { 0.0f };
+    bool throwPending = false, wasVoiced = false;
+    int throwAgo = 0;
+    std::int64_t voicedRun = 0, unvoicedRun = 0;
+    double ppqHeardAtGrid = 0.0, ppqPerSampleNow = 0.0;
+    Smoother throwAmt, underTrim;
+    std::array<DelayLine, 2 * kNumAuxOuts> auxDelay;   // the outputs wait for the Heat Shield's lookahead
+    std::array<std::array<float, kGrid>, kNumGroups> grpL {}, grpR {};
 
     std::array<int, 16> held {};
     int heldCount = 0;

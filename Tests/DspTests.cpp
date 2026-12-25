@@ -52,6 +52,7 @@ inline void reportFailure (const char* file, int line)
         ++checks;                                                                               \
         if (! (cond)) { ++failures; reportFailure (__FILE__, __LINE__); std::printf (__VA_ARGS__); \
                         std::printf ("\n"); }                                                   \
+        else if (std::getenv ("SIREN_VERBOSE")) { std::printf ("  ok: "); std::printf (__VA_ARGS__); std::printf ("\n"); } \
     } while (0)
 
 void section (const char* name) { std::printf ("%s\n", name); }
@@ -964,9 +965,17 @@ struct Pad
             case Vibrato:   // +-30 cents at 5 Hz
             case LoFi:      // +-15 cents of wow at 0.5 Hz
             {
+                // 1.2.0: the phase is integrated. (1.1.1 used sin (2 pi f(t) h t), whose pitch
+                // sweeps further from the note every second: not a vibrato at all.)
                 const double v = kind == Vibrato ? 0.3 * std::sin (kTwoPiD * 5.0 * t) : 0.15 * std::sin (kTwoPiD * 0.5 * t);
                 for (int k = 0; k < 3; ++k)
-                    for (int h = 1; h <= 5; ++h) y += 0.05 / h * std::sin (kTwoPiD * midiHz (c[k] + v) * h * t);
+                    for (int h = 1; h <= 5; ++h)
+                    {
+                        auto& p = ph[(size_t) (k * 5 + h - 1)];
+                        p += midiHz (c[k] + v) * h / kSr;
+                        p -= std::floor (p);
+                        y += 0.05 / h * std::sin (kTwoPiD * p);
+                    }
                 break;
             }
             case Staccato:   // one saw line, 0.3 s on / 0.2 s off
@@ -1504,6 +1513,304 @@ void testNoCrackle()
     }
 }
 
+
+// ------------------------------------------------------------------------------------ 1.2.0
+/** Only the Undertone sings (Voice 1 muted), stack only, clean bus. */
+EngineParams undertoneOnly (Follow f, int octaves = 1)
+{
+    auto p = oneVoice (Iv3Up);
+    p.voice[0].mute = true;
+    p.follow = f;
+    p.underLevel = 1.0f;
+    p.underOctaves = octaves;
+    return p;
+}
+
+void testUndertone()
+{
+    section ("1.2.0 Undertone: the chord's root, the key's tonic, the lowest held note");
+    auto measure = [] (EngineParams p, const std::function<float()>& beat, const std::vector<int>& heldNotes = {})
+    {
+        auto e = engineFor (p);
+        if (! heldNotes.empty()) e->setHeldNotes (heldNotes.data(), (int) heldNotes.size());
+        Singer s ([] (double) { return 60.0; });   // a C4 lead
+        const auto out = mono (runEngine (*e, (int) (3.0 * kSr), [&] { return s.next(); }, beat));
+        return pitchHz (out, (size_t) (2.0 * kSr), (size_t) (0.5 * kSr));
+    };
+    {
+        const double hz = measure (undertoneOnly (Follow::Fixed), nullptr);
+        CHECK (std::abs (centsBetween (hz, 48)) < 25.0, "Fixed: an octave under the lead (C3: %.1f Hz)", hz);
+    }
+    {
+        const double hz = measure (undertoneOnly (Follow::Fixed, 2), nullptr);
+        CHECK (std::abs (centsBetween (hz, 36)) < 25.0, "two octaves under the lead (C2: %.1f Hz)", hz);
+    }
+    {
+        auto p = undertoneOnly (Follow::Key);
+        p.key = 3;   // D major: the tonic is D
+        const double hz = measure (p, nullptr);
+        CHECK (std::abs (centsBetween (hz, 50)) < 25.0, "Key (D major): the tonic near the octave below (D3: %.1f Hz)", hz);
+    }
+    {
+        Beat b;
+        b.chords = { { 0.0, 5, { 0, 4, 7 } } };   // F major on the beat
+        const double hz = measure (undertoneOnly (Follow::Beat), [&] { return b.next(); });
+        CHECK (std::abs (centsBetween (hz, 41)) < 25.0, "Beat (F): the chord's root, leaning down (F2: %.1f Hz)", hz);
+    }
+    {
+        const double hz = measure (undertoneOnly (Follow::MidiNotes), nullptr, { 64, 67 });
+        CHECK (std::abs (centsBetween (hz, 52)) < 25.0, "MIDI Notes: the lowest held note, an octave down (E3: %.1f Hz)", hz);
+    }
+    {
+        auto p = undertoneOnly (Follow::Fixed);
+        p.underLevel = 0.0f;
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; });
+        const auto out = mono (runEngine (*e, (int) (2.0 * kSr), [&] { return s.next(); }));
+        CHECK (rms (out, (size_t) kSr, (size_t) (0.5 * kSr)) == 0.0, "Undertone at 0: no voice at all");
+    }
+}
+
+/** Voice 1 a 5th up, Pulse on with `lane0` (16 characters), 120 BPM, playing. */
+Out pulseRender (const char* lane0, int block, int rate = 1, float swing = 0.0f, double seconds = 4.0)
+{
+    auto p = oneVoice (Iv5Up);
+    p.follow = Follow::Key;
+    p.key = 1;
+    p.pulseOn = true;
+    p.pulseRate = rate;
+    p.pulseSwing = swing;
+    p.pulseSmoothMs = 2.0f;
+    for (int st = 0; st < kPulseSteps; ++st)
+        p.pulse.step[0][(size_t) st] = lane0[st] == 'x' ? 1.0f : 0.0f;
+    auto e = engineFor (p);
+    Singer s ([] (double) { return 60.0; });
+    TransportInfo t; t.isPlaying = true; t.hasPpq = true; t.bpm = 120.0;
+    return runEngine (*e, (int) (seconds * kSr), [&] { return s.next(); }, nullptr, block, t);
+}
+
+void testPulse()
+{
+    section ("1.2.0 Pulse: tempo-locked steps, as heard");
+    auto e = engineFor (oneVoice (Iv5Up));
+    const int lat = e->getLatencySamples();
+    const auto out = mono (pulseRender ("x-x-x-x-x-x-x-x-", 256));
+    // 120 BPM, 1/16 steps: 6000 samples a step. The output at sample i is heard at i - latency.
+    double on = 0.0, off = 0.0;
+    for (int st = 8; st < 28; ++st)
+    {
+        const size_t from = (size_t) (st * 6000 + lat + 1200), len = 3600;   // the middle of the step
+        (st % 2 == 0 ? on : off) += rms (out, from, len);
+    }
+    const double db = 20.0 * std::log10 (on / std::max (off, 1.0e-9));
+    CHECK (db > 30.0, "closed steps are closed: %.1f dB between open and closed steps", db);
+    CHECK (on > 0.0 && std::isfinite (db), "open steps sing");
+    const auto a = pulseRender ("xx-x--x-xxx---x-", 64), b = pulseRender ("xx-x--x-xxx---x-", 512);
+    float worstB = 0.0f;
+    for (size_t i = 0; i < a.l.size(); ++i) worstB = std::max (worstB, std::abs (a.l[i] - b.l[i]));
+    // (The test host sums its song position per block, so a step edge can land one sample
+    // apart; anything more would be a block-size bug.)
+    CHECK (worstB < 2.0e-3f, "the same at any block size (64 and 512: %.2g)", (double) worstB);
+    {
+        auto p = oneVoice (Iv5Up);
+        p.follow = Follow::Key; p.key = 1;
+        auto e1 = engineFor (p);
+        p.pulseOn = true;
+        p.pulse = pulsePreset (0);
+        p.pulseDepth = 0.0f;   // Depth 0: open
+        auto e2 = engineFor (p);
+        Singer s1 ([] (double) { return 60.0; }), s2 ([] (double) { return 60.0; });
+        TransportInfo t; t.isPlaying = true; t.hasPpq = true; t.bpm = 120.0;
+        const auto o1 = runEngine (*e1, (int) (2.0 * kSr), [&] { return s1.next(); }, nullptr, 256, t);
+        const auto o2 = runEngine (*e2, (int) (2.0 * kSr), [&] { return s2.next(); }, nullptr, 256, t);
+        float worst = 0.0f;
+        for (size_t i = 0; i < o1.l.size(); ++i) worst = std::max (worst, std::abs (o1.l[i] - o2.l[i]));
+        CHECK (worst < 1.0e-6f, "Depth 0 leaves the stack as it is (%.2g)", (double) worst);
+    }
+    {
+        // Swing: an off-beat step starts late. Pattern "-x-x..." (off-beats only), 60% swing.
+        const auto st = mono (pulseRender ("-x-x-x-x-x-x-x-x", 256, 1, 0.6f));
+        const size_t step = 6000, early = (size_t) (0.12 * step);   // inside the delayed part
+        double lateRms = 0.0, startRms = 0.0;
+        for (int k = 9; k < 27; k += 2)
+        {
+            startRms += rms (st, (size_t) (k * (int) step + lat) + 200, early);
+            lateRms += rms (st, (size_t) (k * (int) step + lat) + step / 2, early);
+        }
+        CHECK (startRms < 0.3 * lateRms, "Swing: the off-beat step starts late (start %.3f, middle %.3f)", startRms, lateRms);
+    }
+}
+
+void testHold()
+{
+    section ("1.2.0 Hold: the harmonies freeze into a pad while the lead goes on");
+    auto render = [] (bool hold, double releaseAt)
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Key;
+        p.key = 1;   // C major: E4 over a C4 lead
+        auto e = engineFor (p);
+        Singer s ([] (double t) { return t < 1.5 ? 60.0 : -1.0; });   // sings 1.5 s, then stops
+        return mono (runEngine (*e, (int) (4.0 * kSr), [&] { return s.next(); }, nullptr, 256, {},
+                                [&] (SirenEngine& en, int i)
+                                {
+                                    auto q = en.getParams();
+                                    q.hold = hold && i >= (int) (1.0 * kSr) && i < (int) (releaseAt * kSr);
+                                    en.setParams (q);
+                                }));
+    };
+    const auto free = render (false, 0.0), held = render (true, 10.0), released = render (true, 3.0);
+    const double during = rms (held, (size_t) (2.0 * kSr), (size_t) (0.8 * kSr));
+    const double before = rms (held, (size_t) (0.5 * kSr), (size_t) (0.4 * kSr));
+    CHECK (rms (free, (size_t) (2.0 * kSr), (size_t) (0.8 * kSr)) < 1.0e-4, "without Hold the stack stops with the vocal");
+    CHECK (during > 0.5 * before, "with Hold it sustains after the vocal stops (%.3f vs %.3f while singing)", during, before);
+    const double hz = pitchHz (held, (size_t) (2.2 * kSr), (size_t) (0.5 * kSr));
+    CHECK (std::abs (centsBetween (hz, 64)) < 30.0, "the held pad is the harmony that was sung (E4: %.1f Hz)", hz);
+    CHECK (rms (released, (size_t) (3.3 * kSr), (size_t) (0.5 * kSr)) < 1.0e-4, "released: it fades out (80 ms)");
+    float peak = 0.0f;
+    bool finite = true;
+    for (float v : held) { peak = std::max (peak, std::abs (v)); finite = finite && std::isfinite (v); }
+    CHECK (finite && peak < 2.0f, "contained (peak %.2f)", peak);
+}
+
+void testThrows()
+{
+    section ("1.2.0 Throws: the last word echoes in time when the vocal stops");
+    auto render = [] (float level, bool autoThrow, double requestAt)
+    {
+        auto p = oneVoice (Iv3Up);
+        p.follow = Follow::Key;
+        p.key = 1;
+        p.throwLevel = level;
+        p.throwAuto = autoThrow;
+        p.throwTime = 4;        // 1/4 note: 0.5 s at 120 BPM
+        p.throwFeedback = 0.5f;
+        p.throwPingPong = false;
+        auto e = engineFor (p);
+        Singer s ([] (double t) { return t < 1.0 ? 60.0 : -1.0; });
+        TransportInfo t; t.isPlaying = true; t.hasPpq = true; t.bpm = 120.0;
+        return mono (runEngine (*e, (int) (3.0 * kSr), [&] { return s.next(); }, nullptr, 256, t,
+                                [&] (SirenEngine& en, int i) { if (requestAt > 0.0 && i == (int) (requestAt * kSr) / 256 * 256) en.requestThrow(); }));
+    };
+    const auto off = render (0.0f, true, 0.0), on = render (1.0f, true, 0.0);
+    // The vocal stops at 1.0 s (plus the latency): the word's first echo comes 0.5 s later.
+    const double gapOff = rms (off, (size_t) (1.45 * kSr), (size_t) (0.25 * kSr));
+    // A 1/8 note word (0.75 .. 1.0 s) echoes at 1.25 .. 1.5 s, then 1.75 .. 2.0 s.
+    const double echo1 = rms (on, (size_t) (1.29 * kSr), (size_t) (0.18 * kSr));
+    const double between = rms (on, (size_t) (1.07 * kSr), (size_t) (0.14 * kSr));
+    const double echo2 = rms (on, (size_t) (1.79 * kSr), (size_t) (0.18 * kSr));
+    const double gapOff2 = rms (off, (size_t) (1.29 * kSr), (size_t) (0.18 * kSr));
+    CHECK (gapOff < 1.0e-4 && gapOff2 < 1.0e-4, "Throw at 0: nothing after the vocal");
+    CHECK (echo1 > 0.01 && echo1 > 8.0 * between, "first echo one 1/4 note after the word (%.3f; just before it %.4f)", echo1, between);
+    CHECK (echo2 > 0.2 * echo1 && echo2 < echo1, "it repeats, quieter (%.3f, then %.3f)", echo1, echo2);
+    const auto manual = render (1.0f, false, 0.6), none = render (1.0f, false, 0.0);
+    double diff = 0.0;
+    for (size_t i = (size_t) (1.05 * kSr); i < (size_t) (1.3 * kSr); ++i) diff += std::abs (manual[i] - none[i]);
+    CHECK (rms (none, (size_t) (1.29 * kSr), (size_t) (0.18 * kSr)) < 1.0e-4, "Auto off: no throw when the vocal stops");
+    CHECK (diff > 1.0, "THROW throws the word sung just before it (echo about 0.5 s later)");
+}
+
+void testPerVoiceOutputs()
+{
+    section ("1.2.0 per-voice outputs: a layer on its own output leaves the main mix");
+    auto base = []
+    {
+        auto p = oneVoice (Iv3Up);
+        p.voices = 2;
+        p.voice[1].interval = Iv5Up;
+        p.voice[1].level = 0.7f;
+        p.follow = Follow::Key;
+        p.key = 1;
+        return p;
+    };
+    const int n = (int) (2.0 * kSr);
+    auto run = [&] (EngineParams p, bool routeV1, std::vector<float>* auxOut)
+    {
+        auto e = engineFor (p);
+        Singer s ([] (double) { return 60.0; });
+        std::vector<float> l ((size_t) n), r ((size_t) n), al ((size_t) n), ar ((size_t) n);
+        for (int i = 0; i < n; ++i) l[(size_t) i] = r[(size_t) i] = s.next();
+        for (int i = 0; i < n; i += 256)
+        {
+            AuxOut aux;
+            if (routeV1) { aux.l[0] = al.data() + i; aux.r[0] = ar.data() + i; }
+            e->process (l.data() + i, r.data() + i, 256, {}, nullptr, nullptr, routeV1 ? &aux : nullptr);
+        }
+        if (auxOut != nullptr) { *auxOut = al; for (size_t i = 0; i < al.size(); ++i) (*auxOut)[i] = 0.5f * (al[i] + ar[i]); }
+        std::vector<float> m ((size_t) n);
+        for (int i = 0; i < n; ++i) m[(size_t) i] = 0.5f * (l[(size_t) i] + r[(size_t) i]);
+        return m;
+    };
+    std::vector<float> aux;
+    const auto full = run (base(), false, nullptr), routed = run (base(), true, &aux);
+    auto silent = base();
+    silent.voice[0].level = 0.0f;
+    const auto without = run (silent, false, nullptr);
+    float worst = 0.0f;
+    for (int i = n / 2; i < n; ++i) worst = std::max (worst, std::abs (routed[(size_t) i] - without[(size_t) i]));
+    CHECK (worst < 1.0e-4f, "the main out is the mix without Voice 1 (%.2g)", (double) worst);
+    double voice1 = 0.0, onAux = 0.0, err = 0.0;
+    for (int i = n / 2; i < n; ++i)
+    {
+        const double v = (double) full[(size_t) i] - without[(size_t) i];
+        voice1 += v * v;
+        onAux += (double) aux[(size_t) i] * aux[(size_t) i];
+        err += (v - aux[(size_t) i]) * (v - aux[(size_t) i]);
+    }
+    CHECK (onAux > 0.0 && std::abs (10.0 * std::log10 (onAux / voice1)) < 0.5, "Voice 1 is on its output, at its level (%.2f dB)", 10.0 * std::log10 (onAux / voice1));
+    CHECK (err < 0.05 * voice1, "in time with the main out (residual %.1f%%)", 100.0 * err / voice1);
+}
+
+void testDeepVibrato()
+{
+    section ("1.2.0 deep vibrato on the beat: chords read by the centre of each note");
+    auto accuracy = [] (double cents, double& tuning)
+    {
+        static const int prog[4][3] = { { 60, 63, 67 }, { 56, 60, 63 }, { 63, 67, 70 }, { 58, 62, 65 } };
+        const int truth[4] = { chordId (0, 1), chordId (8, 0), chordId (3, 0), chordId (10, 0) };
+        ChordListener l;
+        l.prepare (kSr);
+        std::vector<float> buf (512);
+        std::array<double, 15> ph {};
+        double t = 0.0;
+        int frames = 0, right = 0;
+        for (int b = 0; b < (int) (16.0 * kSr / 512.0); ++b)
+        {
+            for (auto& v : buf)
+            {
+                const int* c = prog[(int) (t / 2.0) % 4];
+                const double vib = cents * 0.01 * std::sin (kTwoPiD * 5.0 * t);
+                double y = 0.0;
+                for (int k = 0; k < 3; ++k)
+                    for (int h = 1; h <= 5; ++h)
+                    {
+                        auto& p = ph[(size_t) (k * 5 + h - 1)];
+                        p += midiHz (c[k] + vib) * h / kSr;
+                        p -= std::floor (p);
+                        y += 0.05 / h * std::sin (kTwoPiD * p);
+                    }
+                v = (float) y;
+                t += 1.0 / kSr;
+            }
+            if (l.push (buf.data(), 512) && t > 1.0 && std::fmod (t, 2.0) > 0.6)
+            {
+                ++frames;
+                if (l.reading().chord == truth[(int) (t / 2.0) % 4]) ++right;
+            }
+        }
+        tuning = l.reading().tuningCents;
+        return (double) right / std::max (1, frames);
+    };
+    for (double cents : { 30.0, 50.0, 60.0 })
+    {
+        double tuning = 0.0;
+        const double acc = accuracy (cents, tuning);
+        CHECK (acc > 0.95, "+-%.0f cents vibrato: chords right %.0f%% of the time (1.1.2: %s)", cents, acc * 100.0,
+               cents < 40.0 ? "100%" : cents < 55.0 ? "9%" : "0%");
+        CHECK (std::abs (tuning) < 10.0f, "and no false tuning (%+.1f cents; 1.1.2: up to +50)", tuning);
+    }
+}
+
 int main()
 {
     testTheory();
@@ -1522,6 +1829,12 @@ int main()
     testTonalityGate();
     testDrumsOnlySidechain();
     testNoCrackle();
+    testUndertone();
+    testPulse();
+    testHold();
+    testThrows();
+    testPerVoiceOutputs();
+    testDeepVibrato();
     testLinkBasics();
     testLinkJitterAndWrap();
 #if ! defined(_WIN32)

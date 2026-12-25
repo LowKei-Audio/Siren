@@ -76,6 +76,7 @@ juce::AudioProcessor::BusesLayout layout (juce::AudioChannelSet set, juce::Audio
     l.inputBuses.add (set);
     l.inputBuses.add (side);
     l.outputBuses.add (set);
+    for (int k = 0; k < 7; ++k) l.outputBuses.add (juce::AudioChannelSet::disabled());   // 1.2.0 per-voice outputs (off)
     return l;
 }
 
@@ -196,7 +197,7 @@ void testParameters()
     section ("Parameters and bindings");
     SirenProcessor p;
     const int n = p.getParameters().size();
-    CHECK (n == 59, "parameter count %d", n);
+    CHECK (n == 82, "parameter count %d (59 in 1.1, 23 appended in 1.2.0)", n);
     CHECK (p.getNumBindings() == n, "every parameter is bound to the engine (%d of %d)", p.getNumBindings(), n);
 
     juce::StringArray ids;
@@ -766,6 +767,31 @@ void testEditor()
                 out.deleteFile();
                 juce::FileOutputStream os (out);
                 juce::PNGImageFormat().writeImageToStream (img, os);
+            }
+            if (pro)   // 1.2.0: the MOTION page, with Pulse, Undertone and Throws in use
+            {
+                setPlain (*p, P::pulseOn, 1.0f);
+                setPlain (*p, P::underLevel, 55.0f);
+                setPlain (*p, P::throwLevel, 40.0f);
+                p->setPulsePattern (siren::pulsePreset (1));
+                p->setPulseStep (4, 2, 0.6f);
+                p->setMultiOut (true);
+                editor->setMotionPage (true);
+                for (int k = 0; k < 10; ++k) { feedVowel (*p, 4, v); pumpMessages (17); }
+                const auto m = editor->getCanvas().createComponentSnapshot (editor->getCanvas().getLocalBounds(), true, 1.0f);
+                CHECK (m.getWidth() == SirenEditor::kCanvasW, "MOTION snapshot rendered (%s)", dark ? "dark" : "light");
+                if (snapDir.isNotEmpty())
+                {
+                    const auto out = juce::File (snapDir).getChildFile (juce::String ("siren_motion") + (dark ? "_dark" : "_light") + ".png");
+                    out.deleteFile();
+                    juce::FileOutputStream os (out);
+                    juce::PNGImageFormat().writeImageToStream (m, os);
+                }
+                editor->setMotionPage (false);
+                setPlain (*p, P::pulseOn, 0.0f);
+                setPlain (*p, P::underLevel, 0.0f);
+                setPlain (*p, P::throwLevel, 0.0f);
+                p->setMultiOut (false);
             }
         }
 
@@ -1551,6 +1577,152 @@ void dumpPresets (const juce::File& folder)
     std::printf ("dumped %d presets to %s (%d ended on a chord from the sidechain beat or the Chord Map)\n", (int) all.size(), folder.getFullPathName().toRawUTF8(), followedBeat);
 }
 
+// --- 1.2.0: Motion (Pulse, Hold, Throws, Undertone) and the per-voice outputs ------------------
+/** Sings through a processor whose buffer carries every enabled output channel; returns the
+    energy of each channel (sum of squares) after `skip` blocks. */
+std::vector<double> singMulti (SirenProcessor& p, int blocks, Vowel& v, int skip = 40)
+{
+    const int channels = juce::jmax (p.getTotalNumInputChannels(), p.getTotalNumOutputChannels());
+    std::vector<double> e ((size_t) channels, 0.0);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::AudioBuffer<float> buf (channels, 512);
+        buf.clear();
+        for (int s = 0; s < 512; ++s) { const float x = v.next(); buf.setSample (0, s, x); buf.setSample (1, s, x); }
+        juce::MidiBuffer midi;
+        p.processBlock (buf, midi);
+        if (b >= skip)
+            for (int c = 0; c < channels; ++c)
+                for (int s = 0; s < 512; ++s) e[(size_t) c] += (double) buf.getSample (c, s) * buf.getSample (c, s);
+    }
+    return e;
+}
+
+void testMotion()
+{
+    section ("1.2.0: per-voice outputs");
+    {
+        SirenProcessor q;
+        auto l = layout (juce::AudioChannelSet::stereo());
+        l.outputBuses.getReference (1) = juce::AudioChannelSet::stereo();
+        l.outputBuses.getReference (5) = juce::AudioChannelSet::mono();
+        CHECK (q.checkBusesLayoutSupported (l), "stereo Voice 1 + mono Undertone outputs accepted");
+        CHECK (q.getBusCount (false) == 8, "8 output buses: main + Voice 1-4, Undertone, Double, Siren (%d)", q.getBusCount (false));
+        for (int b = 1; b < q.getBusCount (false); ++b)
+            CHECK (! q.getBus (false, b)->isEnabled(), "extra output %d is off by default", b);
+        l.outputBuses.getReference (2) = juce::AudioChannelSet::create5point1();
+        CHECK (! q.checkBusesLayoutSupported (l), "a 5.1 extra output is refused");
+    }
+    auto run = [] (bool multi, std::vector<double>& e)
+    {
+        auto p = std::make_unique<SirenProcessor>();
+        auto l = layout (juce::AudioChannelSet::stereo());
+        l.outputBuses.getReference (1) = juce::AudioChannelSet::stereo();   // Voice 1
+        const bool ok = p->setBusesLayout (l);
+        p->prepareToPlay (48000.0, 512);
+        setPlain (*p, P::follow, (float) siren::Follow::Key);
+        setPlain (*p, P::voices, 2.0f);
+        setPlain (*p, P::mix, 100.0f);
+        p->setMultiOut (multi);
+        Vowel v;
+        e = singMulti (*p, 160, v);
+        return ok && p->getTotalNumOutputChannels() == 4;
+    };
+    std::vector<double> off, on;
+    CHECK (run (false, off) && run (true, on), "the host can enable the Voice 1 output");
+    CHECK (off[2] + off[3] == 0.0, "Multi-Out off: the extra output stays silent (%.3g)", off[2] + off[3]);
+    CHECK (on[2] + on[3] > 1.0, "Multi-Out on: Voice 1 comes out of its own output (%.3g)", on[2] + on[3]);
+    CHECK (on[0] < off[0] * 0.95, "and leaves the main mix (main %.3g vs %.3g)", on[0], off[0]);
+    {
+        auto a = prepared();
+        a->setMultiOut (true);
+        juce::MemoryBlock blob;
+        a->getStateInformation (blob);
+        auto b = prepared();
+        b->setStateInformation (blob.getData(), (int) blob.getSize());
+        CHECK (b->isMultiOut(), "Multi-Out is saved with the session");
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("siren-multiout-test");
+        dir.deleteRecursively();
+        a->getPresets().setUserPresetDirectory (dir);
+        CHECK (a->getPresets().saveUser ("Routed"), "preset saved with Multi-Out on");
+        const auto files = a->getPresets().userPresets();
+        CHECK (files.size() == 1 && ! files[0].loadFileAsString().contains ("multiOut"), "Multi-Out is routing, not part of a preset");
+        dir.deleteRecursively();
+    }
+
+    section ("1.2.0: MIDI C0 (Hold) and D0 (Throw)");
+    {
+        auto p = prepared();
+        setPlain (*p, P::follow, (float) siren::Follow::MidiNotes);
+        setPlain (*p, P::voices, 4.0f);
+        setPlain (*p, P::throwLevel, 60.0f);
+        Vowel v;
+        juce::MidiBuffer m;
+        for (int note : { siren::pid::kHoldNote, siren::pid::kThrowNote, 60 }) m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+        feedVowel (*p, 40, v, &m);
+        const auto& vs = p->getVisualState();
+        CHECK (vs.harmNote[0].load() == 60 && vs.harmNote[1].load() == -1, "C0 and D0 are not sung (%d %d)", vs.harmNote[0].load(), vs.harmNote[1].load());
+        CHECK (p->getEngine().isThrowing(), "D0 throws the last word");
+        pumpMessages (120);
+        CHECK (plain (*p, P::hold) >= 0.5f, "C0 latches Hold on");
+        juce::MidiBuffer again;
+        again.addEvent (juce::MidiMessage::noteOff (1, siren::pid::kHoldNote), 0);
+        feedVowel (*p, 4, v, &again);
+        pumpMessages (120);
+        CHECK (plain (*p, P::hold) >= 0.5f, "releasing C0 keeps it latched");
+        juce::MidiBuffer third;
+        third.addEvent (juce::MidiMessage::noteOn (1, siren::pid::kHoldNote, (juce::uint8) 100), 0);
+        feedVowel (*p, 4, v, &third);
+        pumpMessages (120);
+        CHECK (plain (*p, P::hold) < 0.5f, "C0 again lets go");
+    }
+
+    section ("1.2.0: Pulse pattern in sessions and presets; presets leave Hold alone");
+    {
+        auto a = prepared();
+        auto pat = siren::pulsePreset (3);
+        pat.step[2][5] = 0.4f;
+        a->setPulsePattern (pat);
+        juce::MemoryBlock blob;
+        a->getStateInformation (blob);
+        auto b = prepared();
+        b->setStateInformation (blob.getData(), (int) blob.getSize());
+        float worst = 0.0f;
+        const auto got = b->getPulsePattern();
+        for (int l = 0; l < siren::kPulseLanes; ++l)
+            for (int s = 0; s < siren::kPulseSteps; ++s) worst = std::max (worst, std::abs (got.step[(size_t) l][(size_t) s] - pat.step[(size_t) l][(size_t) s]));
+        CHECK (worst < 1.0e-3f, "the Pulse pattern is saved with the session (worst %.4f)", worst);
+
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("siren-pulse-test");
+        dir.deleteRecursively();
+        b->getPresets().setUserPresetDirectory (dir);
+        CHECK (b->getPresets().saveUser ("Gated"), "user preset with a custom pattern saved");
+        b->setPulsePattern (siren::pulsePreset (0));
+        CHECK (b->loadUserPreset (b->getPresets().userPresets()[0]) && std::abs (b->getPulsePattern().step[2][5] - 0.4f) < 1.0e-3f,
+               "loading it brings the pattern back");
+        dir.deleteRecursively();
+
+        setPlain (*b, P::hold, 1.0f);
+        bool patternsOk = true;
+        const auto& all = siren::factoryPresets();
+        for (int i = 0; i < b->getNumPrograms(); ++i)
+        {
+            b->setCurrentProgram (i);
+            patternsOk &= b->getPulsePattern() == siren::pulsePreset (all[(size_t) i].pulse);
+        }
+        CHECK (plain (*b, P::hold) >= 0.5f, "stepping through every factory preset leaves Hold alone");
+        CHECK (patternsOk, "each factory preset brings its own Pulse pattern");
+        setPlain (*b, P::hold, 0.0f);
+    }
+
+    section ("1.2.0: off by default (an old session sounds as it did)");
+    {
+        auto p = prepared();
+        CHECK (plain (*p, P::pulseOn) < 0.5f && plain (*p, P::hold) < 0.5f && plain (*p, P::underLevel) == 0.0f
+               && plain (*p, P::throwLevel) == 0.0f && ! p->isMultiOut(), "Pulse, Hold, Undertone, Throws and Multi-Out start off");
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -1597,6 +1769,7 @@ int main()
     testSirenHearsLink();
     testDrumSidechainWithLink();
     testScaleSelector();
+    testMotion();
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

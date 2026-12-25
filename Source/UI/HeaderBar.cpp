@@ -268,6 +268,7 @@ void HeaderBar::showSettingsMenu()
     latencyMenu.addItem (10, "Studio (15 ms): the most accurate tracking", true, ! proc.isLiveLatency());
     latencyMenu.addItem (11, "Live (3 ms): for singing through Siren while recording", true, proc.isLiveLatency());
     menu.addSubMenu ("Latency", latencyMenu);
+    menu.addItem (28, "Multi-Out (each voice and layer on its own output)", true, proc.isMultiOut());
 
     auto* variation = ctx.param (pid::seed);
     const int currentVariation = juce::roundToInt (variation->convertFrom0to1 (variation->getValue()));
@@ -325,6 +326,7 @@ void HeaderBar::showSettingsMenu()
             p->endChangeGesture();
         }
         else if (r == 27) self.proc.setMixLocked (! self.proc.isMixLocked());
+        else if (r == 28) self.proc.setMultiOut (! self.proc.isMultiOut());
         else if (r == 30) self.ctx.midi.clearAll();
         else if (r == 31) self.ctx.midi.cancelLearning();
         else if (r == 34) self.showSeratoGuide();

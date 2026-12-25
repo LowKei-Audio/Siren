@@ -55,7 +55,16 @@ SirenProcessor::SirenProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                          .withInput  ("Beat (Sidechain)", juce::AudioChannelSet::stereo(), false)),
+                          .withInput  ("Beat (Sidechain)", juce::AudioChannelSet::stereo(), false)
+                          // 1.2.0 per-voice outputs, after the main output (its place never moves).
+                          // Off until the host turns them on, and used only with Settings > Multi-Out.
+                          .withOutput ("Voice 1", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Voice 2", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Voice 3", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Voice 4", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Undertone", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Double", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Siren", juce::AudioChannelSet::stereo(), false)),
       apvts (*this, nullptr, siren::state::kRootType, siren::createParameterLayout()),
       presets (apvts, &soundGate),
       midiLearn (*this)
@@ -127,6 +136,28 @@ SirenProcessor::SirenProcessor()
     bind (P::stackGlue,   [] (E& e, float v, int) { e.stackGlue = pct (v); });
     bind (P::stackWidth,  [] (E& e, float v, int) { e.stackWidth = pct (v); });
 
+    // --- 1.2.0 ---
+    bind (P::underLevel,    [] (E& e, float v, int) { e.underLevel = pct (v); });
+    bind (P::underOctave,   [] (E& e, float v, int) { e.underOctaves = juce::jlimit (1, 2, idx (v) + 1); });
+    bind (P::underFormant,  [] (E& e, float v, int) { e.underFormant = v; });
+    bind (P::pulseOn,       [] (E& e, float v, int) { e.pulseOn = on (v); });
+    bind (P::pulseRate,     [] (E& e, float v, int) { e.pulseRate = juce::jlimit (0, siren::kNumPulseRates - 1, idx (v)); });
+    bind (P::pulseSwing,    [] (E& e, float v, int) { e.pulseSwing = pct (v); });
+    bind (P::pulseSmooth,   [] (E& e, float v, int) { e.pulseSmoothMs = v; });
+    bind (P::pulseDepth,    [] (E& e, float v, int) { e.pulseDepth = pct (v); });
+    bind (P::hold,          [] (E& e, float v, int) { e.hold = on (v); });
+    bind (P::holdLevel,     [] (E& e, float v, int) { e.holdLevel = pct (v); });
+    bind (P::throwLevel,    [] (E& e, float v, int) { e.throwLevel = pct (v); });
+    bind (P::throwAuto,     [] (E& e, float v, int) { e.throwAuto = on (v); });
+    bind (P::throwTime,     [] (E& e, float v, int) { e.throwTime = juce::jlimit (0, siren::kNumThrowTimes - 1, idx (v)); });
+    bind (P::throwFeedback, [] (E& e, float v, int) { e.throwFeedback = pct (v); });
+    bind (P::throwTone,     [] (E& e, float v, int) { e.throwTone = pct (v); });
+    bind (P::throwPing,     [] (E& e, float v, int) { e.throwPingPong = on (v); });
+    bind (P::throwWord,     [] (E& e, float v, int) { e.throwWord = juce::jlimit (0, siren::kNumThrowWords - 1, idx (v)); });
+    for (int k = 0; k < siren::kPulseLanes; ++k)
+        bind (P::throwSend (k), [] (E& e, float v, int i) { e.throwSend[(size_t) i] = pct (v); }, k);
+    bind (P::throwNow,      [] (E&, float, int) {});   // a rising edge throws (see updateEngineParams)
+
     // Every automatable parameter must be bound, or it would silently do nothing.
     jassert ((int) bindings.size() == getParameters().size());
 
@@ -137,6 +168,14 @@ SirenProcessor::SirenProcessor()
     apvts.state.setProperty (siren::state::kPresetName, "Init", nullptr);
 
     slots[0] = slots[1] = captureValues();
+
+    // 1.2.0: presets bring their Pulse pattern (a 1.1 user preset has none: the default).
+    readPulseFromTree (apvts.state);
+    presets.onPulse = [this] (int factoryPattern, const juce::ValueTree* userTree)
+    {
+        if (userTree != nullptr) { readPulseFromTree (*userTree); writePulseToTree (apvts.state); }
+        else setPulsePattern (siren::pulsePreset (factoryPattern));
+    };
 
     // Beat Link: map the shared region (a failure leaves Link unavailable, nothing else changes).
     if (const char* region = std::getenv ("SIREN_LINK_REGION")) linkMap.open (region);
@@ -165,6 +204,12 @@ bool SirenProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
         const auto sc = layouts.getChannelSet (true, 1);
         if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo()) return false;
     }
+    // 1.2.0 per-voice outputs: each disabled, mono or stereo.
+    for (int b = 1; b < layouts.outputBuses.size(); ++b)
+    {
+        const auto o = layouts.getChannelSet (false, b);
+        if (! o.isDisabled() && o != juce::AudioChannelSet::mono() && o != juce::AudioChannelSet::stereo()) return false;
+    }
     return true;
 }
 
@@ -172,6 +217,7 @@ void SirenProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
     scratch.setSize (4, juce::jmax (1, samplesPerBlock));
+    auxScratch.setSize (2 * siren::kNumAuxOuts, juce::jmax (1, samplesPerBlock));
     noteOn = {};
     updateEngineParams();
     seenSoundChange = soundGate.current();   // a change made while stopped is simply current now
@@ -208,6 +254,14 @@ void SirenProcessor::updateEngineParams() noexcept
     for (const auto& b : bindings)
         b.apply (p, b.value->load (std::memory_order_relaxed), b.index);
     p.liveLatency = liveLatencyActive;
+    p.pulse = getPulsePattern();   // 1.2.0
+    // 1.2.0 THROW parameter (automation, MIDI learn): a rising edge throws.
+    if (auto* t = apvts.getRawParameterValue (siren::pid::throwNow))
+    {
+        const float v = t->load (std::memory_order_relaxed);
+        if (v >= 0.5f && lastThrowNow < 0.5f) engine.requestThrow();
+        lastThrowNow = v;
+    }
     engine.setParams (p);
 }
 
@@ -239,6 +293,10 @@ void SirenProcessor::handleMidi (const juce::MidiBuffer& midi) noexcept
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
+        // 1.2.0: C0 toggles Hold, D0 throws. Neither is ever sung.
+        if (m.isNoteOn() && m.getNoteNumber() == siren::pid::kHoldNote) { holdToggleRequested.store (true); continue; }
+        if (m.isNoteOn() && m.getNoteNumber() == siren::pid::kThrowNote) { engine.requestThrow(); continue; }
+        if (m.isNoteOff() && (m.getNoteNumber() == siren::pid::kHoldNote || m.getNoteNumber() == siren::pid::kThrowNote)) continue;
         if (m.isNoteOn())
         {
             noteOn[(size_t) m.getNoteNumber()] = true; changed = true;
@@ -282,6 +340,25 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 
     // Grow scratch only if a host exceeds its announced block size (rare, but some do).
     if (scratch.getNumSamples() < n) scratch.setSize (4, n, false, false, true);
+    if (auxScratch.getNumSamples() < n) auxScratch.setSize (2 * siren::kNumAuxOuts, n, false, false, true);
+
+    // 1.2.0 per-voice outputs: an output in use (Multi-Out on, the host's bus on) takes its
+    // layer out of the main mix. Every other output is silent.
+    siren::AuxOut aux;
+    const bool multi = multiOutWanted.load (std::memory_order_relaxed);
+    for (int a = 0; a < siren::kNumAuxOuts; ++a)
+    {
+        const int busIndex = 1 + a;
+        if (busIndex >= getBusCount (false)) break;
+        auto* bus = getBus (false, busIndex);
+        if (bus == nullptr || ! bus->isEnabled()) continue;
+        auto ob = getBusBuffer (buffer, false, busIndex);
+        if (ob.getNumChannels() == 0) continue;
+        for (int c = 0; c < ob.getNumChannels(); ++c) ob.clear (c, 0, n);
+        if (! multi) continue;
+        aux.l[(size_t) a] = ob.getWritePointer (0);
+        aux.r[(size_t) a] = ob.getNumChannels() > 1 ? ob.getWritePointer (1) : auxScratch.getWritePointer (2 * a + 1);
+    }
 
     // Sidechain: the beat (if the host enabled and fed the bus).
     const float* scL = nullptr;
@@ -337,7 +414,12 @@ void SirenProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         host.sideBus.store (hostSide, rl);
         if (hostSide && hostSidePeak > host.sidePeak.load (rl)) host.sidePeak.store (hostSidePeak, rl);
     }
-    engine.process (l, r, n, transport, scL, scR);
+    engine.process (l, r, n, transport, scL, scR, &aux);
+    for (int a = 0; a < siren::kNumAuxOuts; ++a)   // a mono output gets both sides
+    {
+        if (aux.l[(size_t) a] == nullptr || aux.r[(size_t) a] != auxScratch.getWritePointer (2 * a + 1)) continue;
+        for (int i = 0; i < n; ++i) aux.l[(size_t) a][i] = 0.5f * (aux.l[(size_t) a][i] + aux.r[(size_t) a][i]);
+    }
 
     if (beatL != nullptr)
         for (int i = 0; i < n; ++i) { l[i] += 0.8f * beatL[i]; r[i] += 0.8f * beatR[i]; }
@@ -392,6 +474,81 @@ void SirenProcessor::pullLinkedBeat (const float*& scL, const float*& scR, bool 
 void SirenProcessor::timerCallback()
 {
     midiLearn.applyPending();
+    // 1.2.0: MIDI C0 latches Hold (the parameter changes on the message thread, so the host
+    // records it like a click on HOLD).
+    if (holdToggleRequested.exchange (false))
+        if (auto* h = apvts.getParameter (siren::pid::hold))
+        {
+            h->beginChangeGesture();
+            h->setValueNotifyingHost (h->getValue() >= 0.5f ? 0.0f : 1.0f);
+            h->endChangeGesture();
+        }
+}
+
+void SirenProcessor::setMultiOut (bool on)
+{
+    multiOutWanted.store (on);   // saved by writeSessionState
+}
+
+siren::PulsePattern SirenProcessor::getPulsePattern() const noexcept
+{
+    siren::PulsePattern p;
+    for (int l = 0; l < siren::kPulseLanes; ++l)
+        for (int s = 0; s < siren::kPulseSteps; ++s)
+            p.step[(size_t) l][(size_t) s] = pulseSteps[(size_t) (l * siren::kPulseSteps + s)].load (std::memory_order_relaxed);
+    return p;
+}
+
+void SirenProcessor::setPulsePattern (const siren::PulsePattern& p)
+{
+    for (int l = 0; l < siren::kPulseLanes; ++l)
+        for (int s = 0; s < siren::kPulseSteps; ++s)
+            pulseSteps[(size_t) (l * siren::kPulseSteps + s)].store (juce::jlimit (0.0f, 1.0f, p.step[(size_t) l][(size_t) s]), std::memory_order_relaxed);
+    writePulseToTree (apvts.state);
+}
+
+void SirenProcessor::setPulseStep (int lane, int step, float level)
+{
+    auto p = getPulsePattern();
+    p.step[(size_t) juce::jlimit (0, siren::kPulseLanes - 1, lane)][(size_t) juce::jlimit (0, siren::kPulseSteps - 1, step)] = level;
+    setPulsePattern (p);
+}
+
+void SirenProcessor::writePulseToTree (juce::ValueTree& root) const
+{
+    // <Pulse data="lane0 steps;lane1 steps;..."/>: part of the sound (presets keep it).
+    juce::StringArray lanes;
+    const auto p = getPulsePattern();
+    for (int l = 0; l < siren::kPulseLanes; ++l)
+    {
+        juce::StringArray steps;
+        for (int s = 0; s < siren::kPulseSteps; ++s) steps.add (juce::String (p.step[(size_t) l][(size_t) s], 3));
+        lanes.add (steps.joinIntoString (","));
+    }
+    auto child = root.getOrCreateChildWithName (siren::state::kPulse, nullptr);
+    child.setProperty (siren::state::kData, lanes.joinIntoString (";"), nullptr);
+}
+
+void SirenProcessor::readPulseFromTree (const juce::ValueTree& root)
+{
+    // Missing (a 1.1 session or preset): the default pattern.
+    auto p = siren::pulsePreset (0);
+    const auto child = root.getChildWithName (siren::state::kPulse);
+    if (child.isValid())
+    {
+        juce::StringArray lanes;
+        lanes.addTokens (child.getProperty (siren::state::kData).toString(), ";", {});
+        for (int l = 0; l < juce::jmin (siren::kPulseLanes, lanes.size()); ++l)
+        {
+            juce::StringArray steps;
+            steps.addTokens (lanes[l], ",", {});
+            for (int s = 0; s < juce::jmin (siren::kPulseSteps, steps.size()); ++s)
+                p.step[(size_t) l][(size_t) s] = juce::jlimit (0.0f, 1.0f, steps[s].getFloatValue());
+        }
+    }
+    for (int l = 0; l < siren::kPulseLanes; ++l)
+        for (int s = 0; s < siren::kPulseSteps; ++s)
+            pulseSteps[(size_t) (l * siren::kPulseSteps + s)].store (p.step[(size_t) l][(size_t) s], std::memory_order_relaxed);
 }
 
 juce::String SirenProcessor::hostReport()
@@ -618,6 +775,8 @@ void SirenProcessor::writeSessionState (juce::ValueTree& root) const
     root.setProperty (siren::state::kMixLock, isMixLocked(), nullptr);
     root.setProperty (siren::state::kLiveLatency, isLiveLatency(), nullptr);
     root.setProperty (siren::state::kLinkChannel, getLinkChannel(), nullptr);
+    root.setProperty (siren::state::kMultiOut, isMultiOut(), nullptr);
+    writePulseToTree (root);
 
     auto compare = root.getOrCreateChildWithName (siren::state::kCompare, nullptr);
     compare.removeAllChildren (nullptr);
@@ -655,6 +814,8 @@ void SirenProcessor::readSessionState (const juce::ValueTree& root)
     mixLocked.store ((bool) root.getProperty (siren::state::kMixLock, false));
     setLiveLatency ((bool) root.getProperty (siren::state::kLiveLatency, false));
     setLinkChannel ((int) root.getProperty (siren::state::kLinkChannel, 1));   // 1.0.x sessions: channel 1
+    setMultiOut ((bool) root.getProperty (siren::state::kMultiOut, false));
+    readPulseFromTree (root);
 
     int mask = 0;
     const auto locked = juce::StringArray::fromTokens (root.getChildWithName (siren::state::kLocks).getProperty (siren::state::kGroups).toString(), ",", {});

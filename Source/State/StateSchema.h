@@ -25,6 +25,8 @@ inline const juce::Identifier kUiMode       ("uiMode");        // "easy" | "pro"
 inline const juce::Identifier kMixLock      ("mixLock");       // presets leave Mix alone: a session choice
 inline const juce::Identifier kLiveLatency  ("liveLatency");   // Live (3 ms) or Studio (15 ms): a session choice
 inline const juce::Identifier kLinkChannel  ("linkChannel");   // 1.1.0 Beat Link: 0 = off, 1..4 (missing = 1)
+inline const juce::Identifier kMultiOut     ("multiOut");      // 1.2.0 per-voice outputs in use: a session choice
+inline const juce::Identifier kPulse        ("Pulse");         // 1.2.0 Pulse steps: part of the sound
 inline const juce::Identifier kPresetName   ("presetName");
 inline const juce::Identifier kFactoryIndex ("factoryIndex");
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 // Factory presets (built into the plugin, also exposed to the host as programs)
 // and user presets (.sirenpreset XML files in Documents/Siren Presets).
 // A preset is the whole sound: every parameter except the setup ones (Range,
@@ -18,6 +19,7 @@ struct FactoryPreset
 {
     juce::String category, name;
     std::vector<std::pair<juce::String, float>> values; // plain (displayed) units; unlisted params = default
+    int pulse = 0;   // 1.2.0: the Pulse pattern (kPulsePresets index)
 };
 
 /** The built-in library, in browser order. Index 0 is "Init". */
@@ -36,6 +38,8 @@ public:
 
     /** Resets every parameter to its default, then applies the preset. */
     void loadFactory (int index);
+    /** 1.2.0: told the Pulse pattern of a factory preset (index) or a user preset (its tree). */
+    std::function<void (int factoryPattern, const juce::ValueTree* userTree)> onPulse;
 
     juce::String currentPresetName() const;
 

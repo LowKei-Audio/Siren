@@ -17,6 +17,7 @@ void stripSessionOnly (juce::ValueTree& root)
     root.removeProperty (kMixLock, nullptr);
     root.removeProperty (kLiveLatency, nullptr);
     root.removeProperty (kLinkChannel, nullptr);
+    root.removeProperty (kMultiOut, nullptr);
     if (auto c = root.getChildWithName (kCompare); c.isValid()) root.removeChild (c, nullptr);
     if (auto m = root.getChildWithName (kMidiMap); m.isValid()) root.removeChild (m, nullptr);
     if (auto l = root.getChildWithName (kLocks); l.isValid()) root.removeChild (l, nullptr);

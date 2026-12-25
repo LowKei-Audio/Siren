@@ -123,6 +123,18 @@ public:
     int  getLinkChannel() const noexcept { return linkChannelWanted.load(); }
     void setLinkChannel (int channel);
 
+    /** 1.2.0 Multi-Out: the per-voice outputs the host turns on take their layer out of the
+        main mix. A session setting, off by default (some hosts turn every output on). */
+    bool isMultiOut() const noexcept { return multiOutWanted.load(); }
+    void setMultiOut (bool on);
+
+    /** 1.2.0 Pulse pattern: part of the sound (sessions and presets). Message thread. */
+    siren::PulsePattern getPulsePattern() const noexcept;
+    void setPulsePattern (const siren::PulsePattern& p);
+    void setPulseStep (int lane, int step, float level);
+    /** THROW button: throws the stack's last word now. */
+    void throwNow() noexcept { engine.requestThrow(); }
+
     /** Clears the learned Chord Map (message thread). */
     void clearChordMap();
 
@@ -162,6 +174,13 @@ private:
     siren::link::Mapping linkMap;
     siren::link::Reader linkReader { linkMap };
     std::atomic<int> linkChannelWanted { 1 };
+    // 1.2.0
+    std::atomic<bool> multiOutWanted { false }, holdToggleRequested { false };
+    std::array<std::atomic<float>, siren::kPulseLanes * siren::kPulseSteps> pulseSteps {};
+    float lastThrowNow = 0.0f;   // audio thread: rising edge of the THROW parameter
+    juce::AudioBuffer<float> auxScratch;
+    void writePulseToTree (juce::ValueTree& root) const;
+    void readPulseFromTree (const juce::ValueTree& root);
     juce::int64 sideQuietSamples = std::numeric_limits<juce::int64>::max() / 2;   // audio thread
     siren::ChordListener sideProbe;   // 1.1.1: is the host sidechain tonal? (audio thread; display-free)
     std::atomic<bool> sideDrumsOnly { false };   // 1.1.1: the sidechain sounds but has no notes (readout)

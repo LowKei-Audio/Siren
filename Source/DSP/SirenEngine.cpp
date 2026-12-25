@@ -20,6 +20,11 @@ void SirenEngine::prepare (double sr)
     voice.prepare (sr);
     listener.prepare (sr);
     veil.prepare (sr);
+    pulse.prepare (sr);
+    freezer.prepare (sr);
+    throws.prepare (sr);
+    throwAmt.prepare (sr, 0.03);
+    for (auto& d : auxDelay) d.prepare ((int) (sr * 0.01) + 8);   // more than the Heat Shield lookahead
     shield.prepare (sr);
     clock.prepare (sr);
     const int maxLatency = (int) std::ceil (sr * 0.016) + 4;
@@ -62,6 +67,12 @@ void SirenEngine::reset() noexcept
     voice.reset();
     listener.reset();
     veil.reset();
+    pulse.reset();
+    freezer.reset();
+    for (auto& d : auxDelay) d.reset();
+    throws.reset();
+    throwPending = wasVoiced = false;
+    voicedRun = unvoicedRun = 0;
     shield.reset();
     dryL.reset();
     dryR.reset();
@@ -133,6 +144,9 @@ void SirenEngine::buildVoiceParams() noexcept
     vp.range = p.range;
     vp.sensitivity = p.sensitivity;
     vp.seed = p.seed;
+    vp.underLevel = clampf (p.underLevel, 0.0f, 1.0f);
+    vp.underOctaves = p.underOctaves;
+    vp.underFormantSemis = p.underFormant;
 }
 
 void SirenEngine::setHeldNotes (const int* notes, int count) noexcept
@@ -155,6 +169,7 @@ void SirenEngine::finishSoundChange() noexcept
     hauntAmt.setImmediate (params.sirenHaunt);
     glueAmt.setImmediate (params.stackGlue);
     inGain.setImmediate (dbToGain (params.inputGainDb));
+    throwAmt.setImmediate (params.throwLevel);
     veil.reset();   // unheard (fully dry): the new sound starts with a clean space
 }
 
@@ -272,12 +287,45 @@ void SirenEngine::control (const TransportClock& clk, int indexInBlock) noexcept
     sirenAmt.setTarget (params.sirenLevel);
     hauntAmt.setTarget (params.sirenHaunt);
     glueAmt.setTarget (params.stackGlue);
+
+    // --- 1.2.0 motion ---
+    // Pulse runs on the song position as it is heard (the host shifts this output earlier by
+    // the latency it is told about).
+    ppqPerSampleNow = pps;
+    ppqHeardAtGrid = ppqNow - (double) getLatencySamples() * pps;
+    pulse.set (params.pulse, params.pulseRate, params.pulseSwing, params.pulseSmoothMs, params.pulseDepth);
+    throws.set (pps, params.throwTime, params.throwFeedback, params.throwTone, params.throwPingPong, params.throwWord);
+    throwAmt.setTarget (params.throwLevel);
+    // A phrase ends when the vocal stops for 90 ms after singing for at least 200 ms.
+    const bool voicedNow = voice.getView().voiced;
+    const auto rate = (std::int64_t) sampleRate;
+    if (voicedNow) { voicedRun = wasVoiced ? voicedRun + kGrid : kGrid; unvoicedRun = 0; }
+    else
+    {
+        if (wasVoiced) unvoicedRun = 0;
+        unvoicedRun += kGrid;
+        if (voicedRun >= rate / 5 && unvoicedRun >= (rate * 9) / 100 && unvoicedRun < (rate * 9) / 100 + kGrid)
+        {
+            if (params.throwAuto && params.throwLevel > 0.0f) { throwPending = true; throwAgo = (int) unvoicedRun; }
+            voicedRun = 0;
+        }
+    }
+    wasVoiced = voicedNow;
+    if (throwRequested.exchange (false) && params.throwLevel > 0.0f) { throwPending = true; throwAgo = 0; }
 }
 
 // ------------------------------------------------------------------------------------ audio
 void SirenEngine::process (float* left, float* right, int numSamples, const TransportInfo& transport,
-                           const float* sideL, const float* sideR) noexcept
+                           const float* sideL, const float* sideR, const AuxOut* aux) noexcept
 {
+    bool anyAux = false;
+    if (aux != nullptr)
+        for (int a = 0; a < kNumAuxOuts; ++a) anyAux = anyAux || (aux->l[(size_t) a] != nullptr && aux->r[(size_t) a] != nullptr);
+    if (! anyAux) aux = nullptr;
+    auto routed = [aux] (int a) { return aux != nullptr && aux->l[(size_t) a] != nullptr && aux->r[(size_t) a] != nullptr; };
+    GroupOut groups;
+    for (int g = 0; g < kNumGroups; ++g) { groups.l[(size_t) g] = grpL[(size_t) g].data(); groups.r[(size_t) g] = grpR[(size_t) g].data(); }
+    int lastStep = -1;
     clock.beginBlock (transport);
     if (clock.startedPlaying()) voice.restartDrifts();   // playback equals bounce
     // After a start, a locate or a loop wrap the listener's window still holds audio from
@@ -317,7 +365,8 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
             blockPeakIn = std::max (blockPeakIn, std::abs (x));
             mono[(size_t) k] = x * inGain.next();
         }
-        voice.process (mono.data(), stL.data(), stR.data(), sir.data(), dry.data(), len);
+        voice.process (mono.data(), stL.data(), stR.data(), sir.data(), dry.data(), len, &groups);
+        if (throwPending) { throws.trigger (throwAgo); throwPending = false; }
 
         const int lat = voice.getLatency();
         for (int k = 0; k < len; ++k)
@@ -327,9 +376,65 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
             dryR.push (right[s]);
             const float dl = dryL.readInt (lat), dr = dryR.readInt (lat);
 
+            // --- 1.2.0 motion: Pulse, Hold, Throws and the per-voice outputs ---
+            // The stack itself is never re-summed: what a feature removes from it is
+            // subtracted, so with every feature off it is the 1.1 stack, bit for bit.
+            float stackInL = stL[(size_t) k], stackInR = stR[(size_t) k];
+            std::array<float, kPulseLanes> pg;
+            pg.fill (1.0f);
+            if (params.pulseOn)
+            {
+                pg = pulse.next (ppqHeardAtGrid + (double) k * ppqPerSampleNow);
+                if (k == 0) lastStep = pulse.stepAt (ppqHeardAtGrid);
+            }
+            float harmL = 0.0f, harmR = 0.0f, cutL = 0.0f, cutR = 0.0f, sendL = 0.0f, sendR = 0.0f;
+            for (int g = 0; g < kPulseLanes; ++g)
+            {
+                const float gl = grpL[(size_t) g][(size_t) k], gr = grpR[(size_t) g][(size_t) k];
+                const float pv = pg[(size_t) g];
+                const int a = g < kNumHarmonies ? g : kAuxUnder;
+                if (routed (a)) { cutL += gl; cutR += gr; }
+                else
+                {
+                    if (pv < 1.0f) { cutL += (1.0f - pv) * gl; cutR += (1.0f - pv) * gr; }
+                    harmL += pv * gl;
+                    harmR += pv * gr;
+                }
+                sendL += params.throwSend[(size_t) g] * pv * gl;
+                sendR += params.throwSend[(size_t) g] * pv * gr;
+            }
+            if (routed (kAuxDouble)) { cutL += grpL[(size_t) kGroupDouble][(size_t) k]; cutR += grpR[(size_t) kGroupDouble][(size_t) k]; }
+            float padL = 0.0f, padR = 0.0f;
+            freezer.process (harmL, harmR, params.hold, padL, padR);
+            const float hx = freezer.amount();
+            if (params.pulseOn || hx > 0.0f || aux != nullptr)
+            {
+                stackInL = stackInL - cutL - hx * harmL + params.holdLevel * padL;
+                stackInR = stackInR - cutR - hx * harmR + params.holdLevel * padR;
+            }
+            float thL = 0.0f, thR = 0.0f;
+            throws.process (sendL, sendR, thL, thR);
+            const float ta = throwAmt.next();
+            if (aux != nullptr)
+            {
+                for (int g = 0; g < kPulseLanes; ++g)
+                {
+                    const int a = g < kNumHarmonies ? g : kAuxUnder;
+                    if (! routed (a)) continue;
+                    const float sc = pg[(size_t) g] * (1.0f - hx);
+                    aux->l[(size_t) a][s] = sc * grpL[(size_t) g][(size_t) k];
+                    aux->r[(size_t) a][s] = sc * grpR[(size_t) g][(size_t) k];
+                }
+                if (routed (kAuxDouble))
+                {
+                    aux->l[(size_t) kAuxDouble][s] = grpL[(size_t) kGroupDouble][(size_t) k];
+                    aux->r[(size_t) kAuxDouble][s] = grpR[(size_t) kGroupDouble][(size_t) k];
+                }
+            }
+
             // --- Stack bus: Low Cut, Air, Glue, Width, Level ---
-            float l = airL.process (lowCutL.process (stL[(size_t) k]).high);
-            float r = airR.process (lowCutR.process (stR[(size_t) k]).high);
+            float l = airL.process (lowCutL.process (stackInL).high);
+            float r = airR.process (lowCutR.process (stackInR).high);
             const float g = glueAmt.next();
             if (g > 1.0e-4f)
             {
@@ -356,7 +461,15 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
             float vl = 0.0f, vr = 0.0f;
             veil.process (sl * sv + hauntAmt.next() * 0.5f * (l + r), vl, vr);
             const float direct = 0.45f * sl * sv;
-            const float wetL = l + direct + vl, wetR = r + direct + vr;
+            float wetL = l + direct + vl, wetR = r + direct + vr;
+            if (routed (kAuxSiren))   // 1.2.0: the Siren layer (voice and Veil) on its own output
+            {
+                wetL = l;
+                wetR = r;
+                aux->l[(size_t) kAuxSiren][s] = direct + vl;
+                aux->r[(size_t) kAuxSiren][s] = direct + vr;
+            }
+            if (ta > 0.0f || throws.isActive()) { wetL += ta * thL; wetR += ta * thR; }
             stackEnv.process (std::max (std::abs (l), std::abs (r)));
             veilEnv.process (std::max (std::abs (vl), std::abs (vr)));
 
@@ -377,6 +490,14 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
             const float b = bypassAmt.next();
             left[s] = outL + b * (dl - outL);
             right[s] = outR + b * (dr - outR);
+            if (aux != nullptr)
+            {
+                // The outputs follow Mix, the sound-change fade, Output and Bypass (never the dry).
+                float as = wetAmt.getCurrent() * og * (1.0f - b);
+                if (fade < 1.0f) as *= fade * fade * (3.0f - 2.0f * fade);
+                for (int a = 0; a < kNumAuxOuts; ++a)
+                    if (routed (a)) { aux->l[(size_t) a][s] *= as; aux->r[(size_t) a][s] *= as; }
+            }
         }
         i += len;
         absSample += len;
@@ -384,6 +505,27 @@ void SirenEngine::process (float* left, float* right, int numSamples, const Tran
     }
 
     shield.process (left, right, numSamples, params.heatShield && bypassAmt.getCurrent() < 0.999f);
+    if (aux != nullptr)   // aligned with the main out (which the Heat Shield delays), and finite
+    {
+        const int la = shield.getLatencySamples();
+        for (int a = 0; a < kNumAuxOuts; ++a)
+        {
+            if (! routed (a)) continue;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                float* x = ch == 0 ? aux->l[(size_t) a] : aux->r[(size_t) a];
+                auto& d = auxDelay[(size_t) (2 * a + ch)];
+                for (int k = 0; k < numSamples; ++k)
+                {
+                    d.push (std::isfinite (x[k]) ? x[k] : 0.0f);
+                    x[k] = d.readInt (la);
+                }
+            }
+        }
+    }
+    pulseStepNow.store (params.pulseOn ? lastStep : -1, std::memory_order_relaxed);
+    holdNow.store (freezer.amount(), std::memory_order_relaxed);
+    throwNow.store (throws.isActive() && params.throwLevel > 0.0f, std::memory_order_relaxed);
     for (int k = 0; k < numSamples; ++k) blockPeakOut = std::max ({ blockPeakOut, std::abs (left[k]), std::abs (right[k]) });
     clock.endBlock (numSamples);
 

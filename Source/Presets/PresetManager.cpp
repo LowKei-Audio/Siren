@@ -47,6 +47,7 @@ void PresetManager::loadFactory (int index)
         {
             if (rp->getParameterID() == "bypass") continue;   // loading a sound never bypasses
             if (pid::isSetup (rp->getParameterID())) continue;   // the singer's range and the latency stay
+            if (pid::isPerformance (rp->getParameterID())) continue;   // 1.2.0: Hold and THROW are played, not loaded
             rp->setValueNotifyingHost (rp->getDefaultValue());
         }
 
@@ -56,6 +57,7 @@ void PresetManager::loadFactory (int index)
         jassert (rp != nullptr); // a factory preset references an unknown parameter ID
         if (rp != nullptr) rp->setValueNotifyingHost (rp->convertTo0to1 (value));
     }
+    if (onPulse) onPulse (preset.pulse, nullptr);
 
     setPresetInfo (factoryName (index), index);
 }
@@ -128,8 +130,14 @@ bool PresetManager::loadUser (const juce::File& file)
     {
         std::optional<lowkei::SoundChangeGate::Scope> change;
         if (soundGate != nullptr) change.emplace (*soundGate);
+        // Performance parameters (Hold, THROW) keep their current value.
+        for (auto* p : apvts.processor.getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p); rp != nullptr && pid::isPerformance (rp->getParameterID()))
+                if (auto child = tree.getChildWithProperty ("id", rp->getParameterID()); child.isValid())
+                    child.setProperty ("value", rp->convertFrom0to1 (rp->getValue()), nullptr);
         apvts.replaceState (tree);
         syncParametersToState (apvts);
+        if (onPulse) onPulse (-1, &tree);
     }
     setPresetInfo (file.getFileNameWithoutExtension(), -1);
     return true;

@@ -20,6 +20,10 @@
 //   vN_interval  0 Oct+5th Down, 1 Octave Down, 2 6th Down, 3 5th Down, 4 4th Down, 5 3rd Down,
 //                6 3rd Up, 7 4th Up, 8 5th Up, 9 6th Up, 10 Octave Up, 11 10th Up, 12 Oct+5th Up
 //   siren_pitch  0 Octave Up, 1 Fifth Up, 2 Oct + 5th, 3 Two Octaves, 4 Octave Down
+//   pulse_rate   0 1/8, 1 1/16, 2 1/16 T, 3 1/32
+//   throw_time   0 1/16, 1 1/8 T, 2 1/8, 3 1/8 D, 4 1/4, 5 1/4 D, 6 1/2;  throw_word 0 1/16, 1 1/8, 2 1/4
+//   pulse (last field) 0 Straight 8ths, 1 16th Stabs, 2 Offbeat Chops, 3 Trance Gate, 4 Call & Answer,
+//                5 Ladder, 6 Dotted Pump, 7 Swell
 
 #include "PresetManager.h"
 #include "Params/ParameterIDs.h"
@@ -132,6 +136,33 @@ const std::vector<FactoryPreset>& factoryPresets()
             { "follow", 1 }, { "key", 3 }, { "scale", 3 }, { "arrangement", 6 }, { "voices", 3 }, { "choir", 30 } } },
         { "Key", "Blues Stack", {
             { "follow", 1 }, { "key", 5 }, { "scale", 7 }, { "arrangement", 4 }, { "voices", 2 }, { "double_level", 30 } } },
+
+        // --- Motion (1.2.0): Pulse, Undertone, Throws. Appended so the 1.1 list keeps its order
+        // (hosts recall programs by index). The last field is the Pulse pattern (Motion.h).
+        { "Motion", "Trance Gate Choir", {
+            { "arrangement", 7 }, { "voices", 4 }, { "choir", 50 }, { "pulse_on", 1 }, { "pulse_rate", 1 }, { "pulse_smooth", 3 },
+            { "stack_width", 160 }, { "stack_level", 90 } }, 3 },
+        { "Motion", "Offbeat Chops", {
+            { "arrangement", 3 }, { "voices", 3 }, { "pulse_on", 1 }, { "pulse_rate", 0 }, { "pulse_swing", 18 },
+            { "double_level", 30 }, { "stack_glue", 45 } }, 2 },
+        { "Motion", "16th Stabs", {
+            { "arrangement", 4 }, { "voices", 2 }, { "tightness", 90 }, { "pulse_on", 1 }, { "pulse_rate", 1 }, { "pulse_smooth", 2 },
+            { "character", -2 }, { "stack_glue", 55 } }, 1 },
+        { "Motion", "Call and Answer", {
+            { "arrangement", 6 }, { "voices", 4 }, { "choir", 35 }, { "pulse_on", 1 }, { "pulse_rate", 0 }, { "pulse_smooth", 8 },
+            { "humanize", 40 } }, 4 },
+        { "Motion", "Swell Pad", {
+            { "arrangement", 7 }, { "voices", 4 }, { "choir", 70 }, { "pulse_on", 1 }, { "pulse_rate", 0 }, { "pulse_smooth", 30 },
+            { "siren_level", 25 }, { "siren_space", 10 }, { "hold_level", 90 } }, 7 },
+        { "Motion", "Sub Undertone", {
+            { "arrangement", 1 }, { "voices", 2 }, { "under_level", 55 }, { "under_formant", -3 }, { "stack_low_cut", 30 },
+            { "stack_glue", 50 } } },
+        { "Motion", "Hook Throws", {
+            { "arrangement", 1 }, { "voices", 2 }, { "double_level", 35 }, { "throw_level", 45 }, { "throw_time", 4 },
+            { "throw_feedback", 40 }, { "throw_pingpong", 1 } } },
+        { "Motion", "Dub Echo Choir", {
+            { "arrangement", 3 }, { "voices", 3 }, { "choir", 40 }, { "under_level", 35 }, { "throw_level", 60 },
+            { "throw_time", 3 }, { "throw_feedback", 65 }, { "throw_tone", 30 }, { "throw_word", 2 }, { "siren_space", 9 } } },
     };
     return presets;
 }

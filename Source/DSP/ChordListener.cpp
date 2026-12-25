@@ -55,6 +55,7 @@ void ChordListener::prepare (double sampleRate)
     for (int i = 0; i < kFftSize; ++i) window[(size_t) i] = 0.5f - 0.5f * std::cos (kTwoPi * (float) i / (float) kFftSize);
     mag.assign (kFftSize / 2 + 1, 0.0f);
     prevMag.assign (kFftSize / 2 + 1, 0.0f);
+    vibSmooth.assign (1290, 0.0f);
     buf.assign (kFftSize, {});
     fft.prepare (kFftSize);
     reset();
@@ -67,6 +68,7 @@ void ChordListener::reset() noexcept
     nDec = 0; phase = 0; hopCount = 0;
     chromaS.fill (0.0f); longChroma.fill (0.0f); bassS.fill (0.0f);
     tuneRe = 1.0f; tuneIm = 0.0f;
+    cleanTuneRe = 1.0f; cleanTuneIm = 0.0f;
     pending = 0; pendingCount = 0; silentFrames = 0; keyPending = -1; keyPendingCount = 0;
     frames = 0;
     lastFrameTonality = 0.0f;
@@ -141,6 +143,8 @@ void ChordListener::analyse() noexcept
 
         float tRe = 0.0f, tIm = 0.0f, tW = 0.0f, sW = 0.0f;
         int tN = 0;
+        int peakCount = 0;   // 1.2.0
+        if (result.vibratoMode) std::fill (vibSmooth.begin(), vibSmooth.end(), 0.0f);
         const float tuneOffset = std::atan2 (tuneIm, tuneRe) / kTwoPi;   // semitones (-0.5..0.5)
         for (int k = kLo; k <= kHi; ++k)
         {
@@ -161,6 +165,14 @@ void ChordListener::analyse() noexcept
             if (hz < 38.0f) continue;
             const float midiRaw = 69.0f + 12.0f * std::log2 (hz / 440.0f);
             const float w = std::sqrt (b - local);   // compressive: many quiet notes still count
+            if (peakCount < kMaxPeaks && hz > 90.0f && hz < 1600.0f)
+            {
+                const float before = std::max ({ prevMag[(size_t) k - 1], prevMag[(size_t) k], prevMag[(size_t) k + 1] });
+                peakMidi[(size_t) peakCount] = midiRaw;
+                peakW[(size_t) peakCount] = w;
+                peakStill[(size_t) peakCount] = before > 0.0f && std::abs (std::log (b / before)) < 0.173f;
+                ++peakCount;
+            }
 
             // Tuning: offset of each clear peak from the nearest semitone (circular mean).
             if (hz > 90.0f && hz < 1600.0f)
@@ -175,6 +187,21 @@ void ChordListener::analyse() noexcept
                 if (before > 0.0f && std::abs (std::log (b / before)) < 0.173f) sW += w;
             }
 
+            if (result.vibratoMode)
+            {
+                // 1.2.0: a deep vibrato's note is the centre of its swing. Spread the peak
+                // over +-150 cents (a Gaussian, 50 cents wide) and read the summits below.
+                const float x = (midiRaw - tuneOffset) * 10.0f;
+                const int c = (int) std::lround (x);
+                for (int j = -15; j <= 15; ++j)
+                {
+                    const int bin = c + j;
+                    if (bin < 0 || bin >= (int) vibSmooth.size()) continue;
+                    const float d = ((float) bin - x) / 5.0f;
+                    vibSmooth[(size_t) bin] += w * std::exp (-0.5f * d * d);
+                }
+                continue;
+            }
             const float midi = midiRaw - tuneOffset;
             const float rounded = std::round (midi);
             const float off = std::abs (midi - rounded);
@@ -193,6 +220,69 @@ void ChordListener::analyse() noexcept
         const float coherence = tW > 0.0f ? std::sqrt (tRe * tRe + tIm * tIm) / tW : 0.0f;
         const float gridded = coherence * std::min (1.0f, (float) tN / (float) kFullPeaks);
         const float stationary = tW > 0.0f ? sW / tW : 0.0f;
+        // 1.2.0: deep vibrato. Its spectrum splits each note into a pair of peaks about a
+        // semitone apart (the two ends of the swing), and a pair at +-50 cents looks exactly
+        // like a record tuned a quarter tone off. Share of peak weight with such a partner:
+        {
+            float paired = 0.0f, all = 0.0f;
+            for (int a = 0; a < peakCount; ++a)
+            {
+                all += peakW[(size_t) a];
+                for (int b = 0; b < peakCount; ++b)
+                {
+                    const float d = std::abs (peakMidi[(size_t) b] - peakMidi[(size_t) a]);
+                    if (b == a || d < 0.75f || d > 1.25f || peakW[(size_t) b] < 0.5f * peakW[(size_t) a] || peakW[(size_t) b] > 2.0f * peakW[(size_t) a])
+                        continue;
+                    // Two notes a semitone apart both sit on the grid, so their midpoint is off
+                    // it; a vibrato's two ends sit off the grid with the note's centre on it.
+                    // (On A440 or on the tuning learned so far: a deep vibrato may already have
+                    // pulled that tuning half a semitone off.)
+                    const float mid = 0.5f * (peakMidi[(size_t) a] + peakMidi[(size_t) b]);
+                    bool vib = false;
+                    for (const float ref : { 0.0f, tuneOffset })
+                    {
+                        auto offGrid = [ref] (float m) { const float x = m - ref; return std::abs (x - std::round (x)); };
+                        vib = vib || (offGrid (peakMidi[(size_t) a]) > 0.3f && offGrid (mid) < 0.2f);
+                    }
+                    // A vibrato's peaks also move from frame to frame (a detuned record's do not).
+                    if (vib && ! (peakStill[(size_t) a] && peakStill[(size_t) b])) { paired += peakW[(size_t) a]; break; }
+                }
+            }
+            const float share = all > 0.0f ? paired / all : 0.0f;
+            result.vibrato += (share - result.vibrato) * (1.0f / 24.0f);
+        }
+        // Hysteresis: on above 0.14, off below 0.07 (measured: anything without vibrato 0.05
+        // at most; +-50 cents 0.2, +-60 cents 0.4). Switching on restores the tuning from
+        // before the vibrato (which may have pulled it toward a quarter tone).
+        if (! result.vibratoMode && result.vibrato > 0.14f)
+        {
+            result.vibratoMode = true;
+            tuneRe = cleanTuneRe;
+            tuneIm = cleanTuneIm;
+            result.tuningCents = 100.0f * std::atan2 (tuneIm, tuneRe) / kTwoPi;
+        }
+        else if (result.vibratoMode && result.vibrato < 0.07f) result.vibratoMode = false;
+        if (result.vibrato < 0.03f) { cleanTuneRe = tuneRe; cleanTuneIm = tuneIm; }
+
+        if (result.vibratoMode)   // the summits of the spread peaks are the notes
+        {
+            float top = 0.0f;
+            for (float v : vibSmooth) top = std::max (top, v);
+            for (int bin = 1; bin + 1 < (int) vibSmooth.size(); ++bin)
+            {
+                const float v = vibSmooth[(size_t) bin];
+                if (v < 0.05f * top || v <= vibSmooth[(size_t) bin - 1] || v < vibSmooth[(size_t) bin + 1]) continue;
+                const float midi = (float) bin * 0.1f;
+                const float rounded = std::round (midi);
+                const float off = std::abs (midi - rounded);
+                if (off > 0.42f) continue;
+                const float hz = 440.0f * std::exp2 ((midi + tuneOffset - 69.0f) / 12.0f);
+                const float wt = v * (1.0f - 1.6f * off);
+                const int p = pc ((int) rounded);
+                if (hz >= 52.0f) frame[(size_t) p] += wt;
+                if (hz <= 260.0f) bass[(size_t) p] += wt * (hz < 130.0f ? 1.0f : 0.6f);
+            }
+        }
         lastFrameTonality = std::max (gridded, stationary);
         result.tonality += (lastFrameTonality - result.tonality) * kAvg;
         if (result.tonal && result.tonality < kOff) result.tonal = false;
@@ -200,7 +290,7 @@ void ChordListener::analyse() noexcept
 
         // Tuning moves slowly (a few seconds): it is a property of the record. 1.1.1: only
         // frames whose notes agree on a grid teach it (a drum hit never moves it).
-        if (result.tonal && gridded >= kFrameForTuning)
+        if (result.tonal && gridded >= kFrameForTuning && ! result.vibratoMode)
         {
             tuneRe = 0.97f * tuneRe + 0.03f * tRe;
             tuneIm = 0.97f * tuneIm + 0.03f * tIm;

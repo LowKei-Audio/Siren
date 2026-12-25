@@ -9,6 +9,7 @@
 //                                         4 harmonies x Choir (1..3 copies)
 //                                         2 doubles (early/late, sharp/flat)
 //                                         1 Siren voice (octave or fifth above, airy)
+//                                         1 Undertone (1.2.0: the chord root, 1-2 octaves down)
 //
 // TD-PSOLA works period by period: two-period Hann grains are cut around each
 // analysis mark and re-spaced at the new period. The grain's shape is kept, so
@@ -57,6 +58,10 @@ struct VoiceParams
     float sirenAirSemis = 3.0f;      // formant lift of the Siren voice
     float sirenDrift = 0.3f;
     bool  sirenOn = false;           // the Siren voice sings (level, Haunt and Veil are the engine's)
+    // 1.2.0
+    float underLevel = 0.0f;         // Undertone: 0 = off (the voice does not exist, bit for bit)
+    int   underOctaves = 1;          // 1 or 2 octaves under the lead
+    float underFormantSemis = 0.0f;
 
     int range = 1;
     float sensitivity = 0.5f;
@@ -75,6 +80,20 @@ struct VoiceView
     std::array<int, kNumHarmonies> harmNote {};
     float sirenPitch = 0.0f;
     float voicedEnv = 0.0f;
+    // 1.2.0
+    float underPitch = 0.0f;
+    float underLevel = 0.0f;
+    int underNote = -1;
+};
+
+/** 1.2.0: the stack split by voice, for Pulse, Hold, Throws and the per-voice outputs. Each
+    group carries the same grains as the stack (already panned): the four harmonies with
+    their Choir copies, the Undertone and the two doubles. */
+inline constexpr int kNumGroups = kNumHarmonies + 2;
+inline constexpr int kGroupUnder = kNumHarmonies, kGroupDouble = kNumHarmonies + 1;
+struct GroupOut
+{
+    std::array<float*, kNumGroups> l {}, r {};
 };
 
 class VoiceEngine
@@ -106,7 +125,8 @@ public:
     /** Processes `count` samples (any count; control() is called by the owner on the grid).
         Writes the harmonies + doubles (stereo), the Siren voice (mono) and the dry input
         delayed by the latency. */
-    void process (const float* input, float* stackL, float* stackR, float* siren, float* dryOut, int count) noexcept;
+    void process (const float* input, float* stackL, float* stackR, float* siren, float* dryOut, int count,
+                  const GroupOut* groups = nullptr) noexcept;
 
     const VoiceView& getView() const noexcept { return view; }
     /** Pitch-class histogram of the sung notes (key detection without a beat). */
@@ -128,14 +148,18 @@ private:
     const Mark* pickMark (double time) const noexcept;
 
     // --- decisions, per 32-sample bucket ---
-    struct Decision { float corr = 0.0f; std::array<float, kNumHarmonies> offset {}; float sirenCorr = 0.0f; };
+    struct Decision { float corr = 0.0f; std::array<float, kNumHarmonies> offset {}; float sirenCorr = 0.0f; float under = 0.0f; };
     static constexpr int kHist = 2048;   // ~1.4 s at 48 kHz: far more than any voice delay
     const Decision& decisionAt (double time) const noexcept;
 
     // --- voices ---
-    enum Kind { HarmonyKind, DoubleKind, SirenKind };
+    enum Kind { HarmonyKind, DoubleKind, SirenKind, UnderKind };
+    // kNumVoices is the 1.1 voice count: it also numbers the drifts, so it never changes.
+    // The Undertone (1.2.0) comes after every 1.1 voice and has the next free drift.
     static constexpr int kNumVoices = kNumHarmonies * kChoirCopies + 2 + 1;
     static constexpr int kDoubleA = kNumHarmonies * kChoirCopies, kSirenVoice = kDoubleA + 2;
+    static constexpr int kUnderVoice = kNumVoices, kAllVoices = kNumVoices + 1;
+    static constexpr int kUnderDrift = kNumVoices + kNumHarmonies;
     struct Voice
     {
         Kind kind = HarmonyKind;
@@ -167,6 +191,7 @@ private:
     bool lowLatency = false;
     std::int64_t mask = 0, n = 0;
     std::vector<float> in, energyRing, accL, accR, accS;
+    std::array<std::vector<float>, kNumGroups> accGL, accGR;   // 1.2.0: the stack by voice
 
     std::array<TrackEntry, kTrackSize> track {};
     std::int64_t lastTrackK = -1;
@@ -185,10 +210,12 @@ private:
     std::array<Decision, kHist> hist {};
     std::int64_t lastBucket = -1;
 
-    std::array<Voice, kNumVoices> voices {};
-    std::array<Drift, kNumVoices + kNumHarmonies> drift {};
+    std::array<Voice, kAllVoices> voices {};
+    std::array<Drift, kNumVoices + kNumHarmonies + 1> drift {};
     std::array<int, kNumHarmonies> target {};
     std::array<float, kNumHarmonies> offset {}, gate {};
+    float underOffset = 0.0f, underGate = 0.0f;
+    int underTarget = -1;
     int leadNote = -1;
     float corr = 0.0f, sirenPhase = 0.0f;
     float voicedEnv = 0.0f, envAttack = 0.02f, envRelease = 0.006f, levelSmooth = 0.002f;

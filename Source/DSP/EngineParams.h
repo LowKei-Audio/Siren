@@ -3,6 +3,7 @@
 // by the processor from the parameter values (see PluginProcessor's bindings).
 
 #include "HarmonyBrain.h"
+#include "Motion.h"
 #include "Theory.h"
 
 #include <array>
@@ -63,6 +64,31 @@ struct EngineParams
 
     // Stack bus
     float stackLevel = 0.8f, stackLowCutHz = 120.0f, stackAirDb = 2.0f, stackGlue = 0.3f, stackWidth = 1.0f;
+
+    // --- 1.2.0 (every one starts off: a 1.1 session renders bit for bit) ---
+    float underLevel = 0.0f;              // Undertone (0 = off)
+    int underOctaves = 1;
+    float underFormant = 0.0f;
+    bool pulseOn = false;                 // Pulse
+    int pulseRate = 1;                    // 1/8, 1/16, 1/16T, 1/32
+    float pulseSwing = 0.0f, pulseSmoothMs = 4.0f, pulseDepth = 1.0f;
+    PulsePattern pulse = pulsePreset (0);
+    bool hold = false;                    // Hold (freeze)
+    float holdLevel = 1.0f;
+    float throwLevel = 0.0f;              // Throws (0 = off)
+    bool throwAuto = true;
+    int throwTime = 4, throwWord = 1;     // 1/4 note echoes of a 1/8 note word
+    float throwFeedback = 0.45f, throwTone = 0.5f;
+    bool throwPingPong = true;
+    std::array<float, kPulseLanes> throwSend { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f };
+};
+
+/** 1.2.0 per-voice outputs, in bus order after the main output. */
+inline constexpr int kNumAuxOuts = 7;   // Voice 1-4, Undertone, Double, Siren
+inline constexpr int kAuxUnder = 4, kAuxDouble = 5, kAuxSiren = 6;
+struct AuxOut
+{
+    std::array<float*, kNumAuxOuts> l {}, r {};   // nullptr: not in use (that layer stays in the main out)
 };
 
 /** The voices' intervals after the Arrangement is applied. */

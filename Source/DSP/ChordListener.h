@@ -58,6 +58,8 @@ struct ChordReading
     bool signal = false;         // the sidechain carries sound right now
     float tonality = kTonalityStart;   // 1.1.1: ~1 s average of the frames' grid coherence (0..1)
     bool tonal = true;           // 1.1.1: the sound has notes (chords, bass, keys), not only drums
+    float vibrato = 0.0f;        // 1.2.0: how far the notes' grid swings from frame to frame (cents, ~1 s)
+    bool vibratoMode = false;    // 1.2.0: deep vibrato: notes are read by their centre, the tuning holds
 
     static constexpr float kTonalityStart = 0.5f;   // neutral: the first chord is not delayed
 };
@@ -108,6 +110,11 @@ private:
     std::array<float, 12> chromaS {}, longChroma {}, bassS {};
     float lastFrameTonality = 0.0f;   // tests and tuning of the gate
     float tuneRe = 1.0f, tuneIm = 0.0f;
+    static constexpr int kMaxPeaks = 96;      // 1.2.0: this frame's clear peaks (vibrato pairs)
+    std::array<float, kMaxPeaks> peakMidi {}, peakW {};
+    std::array<bool, kMaxPeaks> peakStill {};
+    std::vector<float> vibSmooth;            // 1.2.0: notes by their centre (10 cents a bin, MIDI 0..128)
+    float cleanTuneRe = 1.0f, cleanTuneIm = 0.0f;   // 1.2.0: the tuning before any vibrato
     int pending = 0, pendingCount = 0, silentFrames = 0, keyPending = -1, keyPendingCount = 0;
     std::uint32_t frames = 0;
     ChordReading result;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Siren VERSION 1.1.2 LANGUAGES C CXX)
+project(Siren VERSION 1.2.0 LANGUAGES C CXX)
 
 # Product identity, shared by the plug-in and the plug-in tests (so the tests check the real values).
 set(SIREN_PRODUCT_NAME "Siren")
@@ -107,6 +107,7 @@ if(SIREN_BUILD_PLUGIN)
         Source/UI/HeaderBar.cpp
         Source/UI/SirenSongView.cpp
         Source/UI/ModuleViews.cpp
+        Source/UI/MotionViews.cpp
         Source/UI/AuditionStrip.cpp)
 
     juce_add_plugin(Siren

@@ -140,10 +140,63 @@ Clear it from **Settings > Clear the Chord Map**, or with the **CLEAR** button i
 
 ---
 
+## Motion (new in 1.2.0)
+
+Everything on this page starts off, so an old session sounds exactly as it did.
+
+### Pulse
+
+A 16-step gate that plays in time with your song. Each harmony voice has its own lane, and so does the Undertone, so voices can answer each other.
+
+- **Click a step** to open or close it. **Drag a step up or down** to set its level (0 to 100%).
+- **Pattern:** choose one of 8 patterns: Straight 8ths, 16th Stabs, Offbeat Chops, Trance Gate, Call & Answer, Ladder, Dotted Pump or Swell. Choosing a pattern switches Pulse on. Change any step and the menu says **Custom**.
+- **Rate:** the length of a step: 1/8, 1/16, 1/16 triplets or 1/32.
+- **Swing:** pushes every second step late.
+- **Smooth:** how quickly each step opens and closes (1 ms is a hard chop; 30 ms or more is a swell).
+- **Depth:** how far a closed step goes down (0% leaves the voices alone).
+
+Pulse locks to the host's tempo and play position while the song plays. While the song is stopped it keeps running at the last tempo, so you can audition it. It follows the beat you hear, not the beat Siren is processing, so the chops land on time even with Siren's latency. Your custom pattern is saved with the session and with your presets.
+
+### Hold
+
+Press **HOLD** while you sing to freeze the harmonies into a pad. Keep singing over it; press **HOLD** again to let go. It fades in and out, so it never clicks.
+
+- **Hold Level:** how loud the frozen pad is.
+- **MIDI:** note **C0** (MIDI note 24) toggles Hold, so you can play it from a pad or automate it on a MIDI clip. Presets never switch Hold on or off.
+
+### Undertone
+
+A fifth voice one or two octaves under the lead, for a sub or bass part.
+
+- In **Beat** and **MIDI Chord** it sings the root of the chord. In **MIDI Notes** it sings the lowest held note. In **Key** it sings the key's tonic.
+- **Undertone:** its level. **Octave:** 1 or 2 octaves down. **Formant:** lower is darker and bigger.
+- It has its own Pulse lane and its own Throw send.
+
+### Throws
+
+The last word of the stack echoes on its own, the classic "throw" effect.
+
+- **AUTO:** throws the last word every time you stop singing (after a phrase of at least 200 ms).
+- **THROW** (or MIDI note **D0**, number 26): throws the last word now.
+- **Throw:** the echo level. **Time:** 1/16 to 1/2, with dotted and triplet times. **Word:** how much of the end of the phrase is thrown (1/16, 1/8 or 1/4 of a beat).
+- **Feedback:** how many repeats. **Tone:** darker to brighter repeats. **PING-PONG:** repeats bounce left and right.
+- **Voice 1 to 4** and the Undertone's **Throw:** how much of each voice is thrown.
+
+### Per-voice outputs (Multi-Out)
+
+Switch on **Multi-Out** (in the Outputs panel or the Settings menu) to send each layer to its own output for separate mixing: **Voice 1 to 4, Undertone, Double and Siren**. Each output you use takes its layer out of the main mix, so nothing is heard twice. Outputs your DAW has not switched on stay in the main mix. Multi-Out is saved with the session, not with presets.
+
+- **FL Studio:** in the plug-in's wrapper, open the **Processing** tab (the gear) and route Siren's extra outputs to mixer tracks.
+- **Ableton Live:** add an Audio track, set its **Audio From** to the Siren track and choose the output (for example "Voice 1").
+- **Serato Studio** uses the main output only; leave Multi-Out off there.
+
+---
+
 ## The two views
 
 - **Easy:** Follow, Key, Scale, Voices, Tightness, Choir and Humanize; the Siren Song display; the chord ribbon; the Arrangement grid; and the stack controls (Stack, Double, Siren, Character, Width, Space, Haunt, Air, Glue and Mix).
-- **Pro:** every control, the four voice strips, the Chord Map lane around the playhead, and the meters.
+- **Easy** also has a compact Motion strip under Harmony: the Pulse pattern, **HOLD**, Depth, Undertone and Throw.
+- **Pro:** every control, the four voice strips, the Chord Map lane around the playhead, and the meters. The **VOICES / MOTION** switch next to the chord ribbon changes the bottom half: VOICES shows the voice strips and the stack; MOTION shows Pulse, Hold, Undertone, Throws and the outputs.
 
 On the **Siren Song** display, height is pitch. The lead is the moon. Each harmony is a teal light at the pitch it really sings, placed by its pan and sized by its level. The doubles are pearls beside the moon, and the Siren voice is a violet wisp in the mist above. **Click a harmony light to mute or unmute that voice.**
 
@@ -153,7 +206,7 @@ The window follows your system's light or dark mode, and you can resize it from 
 
 ## Presets, A/B and Ripple
 
-- **31 factory presets** in seven categories: Hooks, Ad-Libs, Doubles, Siren, Character, MIDI and Key. Save your own with **SAVE**; they are stored in `Documents\Siren Presets`.
+- **39 factory presets** in eight categories: Hooks, Ad-Libs, Doubles, Siren, Character, MIDI, Key and Motion (Pulse, Undertone and Throws). Save your own with **SAVE**; they are stored in `Documents\Siren Presets`.
 - **A/B:** two complete sounds. **COPY** copies the active slot to the other one, and **MORPH** blends between them.
 - **Ripple:** a new sound from every unlocked section. The arrow next to it locks the sections you want to keep.
 - **Mix Lock** (in the Settings menu): presets, A/B and Ripple keep your Mix. Use it on a harmony bus at 100%.
@@ -167,6 +220,7 @@ The window follows your system's light or dark mode, and you can resize it from 
 |---|---|
 | Visual intensity | How lively the display is (Calm by default) |
 | Latency | **Studio (15 ms):** the most accurate tracking. **Live (3 ms):** for singing through Siren while recording. |
+| Multi-Out | Each voice and layer on its own output (see Per-voice outputs). Saved with the session. |
 | Variation | Another take of the same humanize and drift |
 | Mix Lock | Presets keep the Mix |
 | Heat Shield | The output limiter (on by default) |
@@ -212,5 +266,9 @@ Drop a **vocal** file on the left half of the window and a **beat** on the right
 | Harmonies flutter on a breathy take | Raise Sensitivity, or pick the right Range |
 | Siren or Siren Link is not listed in Serato Studio | Setup > **Plugins**: enable **Default VST3 Folder** and click **Scan** |
 | The screen says "Drums only" | The sidechain or Siren Link hears a part with no notes (a drum kit). Move Siren Link (or the sidechain) to the deck or track that plays the chords. |
+| Pulse is off the beat | Pulse locks to the host's bar and beat only while the song plays: press play. Stopped (and in the standalone app) it runs freely. |
+| A Multi-Out output is silent | Switch on **Multi-Out**, and enable that output in your DAW (FL Studio: the wrapper's Processing tab; Ableton: Audio From > Siren). |
+| A layer disappeared from the main mix | Multi-Out is on and that layer has its own output. Listen to that output, or switch Multi-Out off. |
+| C0 or D0 in my MIDI part toggles Hold or throws | These two notes control Hold and Throw and are never sung. Move the part up an octave. |
 | Crackle or clicks on an instrument or a sample, when notes are added or removed, or while changing presets (1.1.1 and earlier) | Fixed in 1.1.2. Update to 1.1.2. |
 | Harmonies sound slightly out of tune with a beat on the sidechain (1.1.0 and earlier) | Fixed in 1.1.1: Siren no longer takes a tuning from drums. Update to 1.1.1. |

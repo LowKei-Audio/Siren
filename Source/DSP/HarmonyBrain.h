@@ -78,6 +78,25 @@ public:
         }
     }
 
+    /** 1.2.0 Undertone: the note under the stack, `octaves` (1 or 2) below the lead. Beat and
+        MIDI Chord sing the chord's root; Key the key's tonic; MIDI Notes the lowest held note
+        `octaves` down; Fixed (or nothing known yet) the lead itself, `octaves` down. The root
+        is placed nearest that octave, leaning down (never more than two semitones above it). */
+    static int undertone (int leadNote, const HarmonyContext& ctx, int octaves) noexcept
+    {
+        octaves = std::clamp (octaves, 1, 2);
+        const int base = leadNote - 12 * octaves;
+        if (ctx.follow == Follow::MidiNotes)
+            return ctx.heldCount > 0 ? clampNote (ctx.held[0] - 12 * octaves) : -1;
+        int root = -1;
+        if ((ctx.follow == Follow::Beat || ctx.follow == Follow::MidiChord) && ctx.chord > 0) root = chordRoot (ctx.chord);
+        else if (ctx.follow != Follow::Fixed && ctx.key >= 0) root = ctx.key % 12;
+        if (root < 0) return clampNote (base);
+        int d = ((root - base) % 12 + 12) % 12;   // 0..11 above the base
+        if (d > 2) d -= 12;                       // lean down: -9..+2
+        return clampNote (base + d);
+    }
+
     /** The scale Siren assumes under a chord when the key is unknown. */
     static Mask impliedScale (int chord) noexcept
     {

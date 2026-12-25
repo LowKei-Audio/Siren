@@ -64,9 +64,34 @@ inline constexpr const char* stackAir    = "stack_air";
 inline constexpr const char* stackGlue   = "stack_glue";
 inline constexpr const char* stackWidth  = "stack_width";
 
-/** True for performance parameters that are never part of a sound. Siren has none
-    (kept for the shared A/B, morph and Ripple code). */
-inline bool isPerformance (const juce::String&) { return false; }
+// --- 1.2.0 -----------------------------------------------------------------------------------
+inline constexpr const char* underLevel  = "under_level";     // Undertone
+inline constexpr const char* underOctave = "under_octave";
+inline constexpr const char* underFormant= "under_formant";
+inline constexpr const char* pulseOn     = "pulse_on";        // Pulse (the steps are session/preset data)
+inline constexpr const char* pulseRate   = "pulse_rate";
+inline constexpr const char* pulseSwing  = "pulse_swing";
+inline constexpr const char* pulseSmooth = "pulse_smooth";
+inline constexpr const char* pulseDepth  = "pulse_depth";
+inline constexpr const char* hold        = "hold";            // Hold (performance)
+inline constexpr const char* holdLevel   = "hold_level";
+inline constexpr const char* throwLevel  = "throw_level";     // Throws
+inline constexpr const char* throwAuto   = "throw_auto";
+inline constexpr const char* throwTime   = "throw_time";
+inline constexpr const char* throwFeedback = "throw_feedback";
+inline constexpr const char* throwTone   = "throw_tone";
+inline constexpr const char* throwPing   = "throw_pingpong";
+inline constexpr const char* throwWord   = "throw_word";
+inline constexpr const char* throwNow    = "throw_now";       // THROW (performance: a rising edge throws)
+/** Throw send of a Pulse lane: Voices 1-4 ("v1_throw".."v4_throw") and the Undertone. */
+inline juce::String throwSend (int lane) { return lane < 4 ? voiceId (lane, "throw") : juce::String ("under_throw"); }
+
+/** MIDI notes that play Siren instead of being sung (1.2.0): below every harmony note. */
+inline constexpr int kHoldNote = 24, kThrowNote = 26;   // C0 and D0 (middle C = C4 = 60)
+
+/** True for performance parameters that are never part of a sound: presets, A/B, morph and
+    Ripple leave them alone (1.2.0: Hold and THROW). */
+inline bool isPerformance (const juce::String& id) { return id == hold || id == throwNow; }
 
 /** True for parameters that describe the setup rather than the sound (the singer's range and
     the tracker's sensitivity): presets, A/B, morph and Ripple leave them alone. (Latency is a

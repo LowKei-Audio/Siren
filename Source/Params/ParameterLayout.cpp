@@ -15,6 +15,9 @@ namespace
     using Group = juce::AudioProcessorParameterGroup;
 
     juce::ParameterID id (const juce::String& s) { return { s, kParamVersion }; }
+    juce::ParameterID id12 (const juce::String& s) { return { s, kParamVersion12 }; }
+    thread_local bool newIn12 = false;   // while building the 1.2.0 groups: their IDs carry version 2
+    juce::ParameterID pidFor (const juce::String& s) { return newIn12 ? id12 (s) : id (s); }
 
     /** Number text. JUCE treats 0 decimal places as "default precision", so round explicitly. */
     juce::String num (float v, int decimals) { return decimals <= 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals); }
@@ -29,7 +32,7 @@ namespace
 
     std::unique_ptr<APF> percent (const juce::String& pidStr, const juce::String& name, float def, float hi = 100.0f, float lo = 0.0f)
     {
-        return std::make_unique<APF> (id (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
+        return std::make_unique<APF> (pidFor (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
                                       Attrs().withLabel ("%")
                                           .withStringFromValueFunction ([] (float v, int) { return num (v, 0) + "%"; })
                                           .withValueFromStringFunction (parse));
@@ -37,7 +40,7 @@ namespace
 
     std::unique_ptr<APF> decibels (const juce::String& pidStr, const juce::String& name, float lo, float hi, float def)
     {
-        return std::make_unique<APF> (id (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
+        return std::make_unique<APF> (pidFor (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
                                       Attrs().withLabel ("dB")
                                           .withStringFromValueFunction ([] (float v, int) { return (v > 0.05f ? "+" : "") + num (v, 1) + " dB"; })
                                           .withValueFromStringFunction (parse));
@@ -45,13 +48,13 @@ namespace
 
     std::unique_ptr<APB> toggle (const juce::String& pidStr, const juce::String& name, bool def, bool automatable = true)
     {
-        return std::make_unique<APB> (id (pidStr), name, def, juce::AudioParameterBoolAttributes().withAutomatable (automatable));
+        return std::make_unique<APB> (pidFor (pidStr), name, def, juce::AudioParameterBoolAttributes().withAutomatable (automatable));
     }
 
     std::unique_ptr<APC> choice (const juce::String& pidStr, const juce::String& name, const juce::StringArray& items, int def,
                                  bool automatable = true)
     {
-        return std::make_unique<APC> (id (pidStr), name, items, def, juce::AudioParameterChoiceAttributes().withAutomatable (automatable));
+        return std::make_unique<APC> (pidFor (pidStr), name, items, def, juce::AudioParameterChoiceAttributes().withAutomatable (automatable));
     }
 
     std::unique_ptr<APF> ranged (const juce::String& pidStr, const juce::String& name, float lo, float hi, float def,
@@ -59,7 +62,7 @@ namespace
     {
         juce::NormalisableRange<float> range (lo, hi, step);
         if (skewCentre > 0.0f) range.setSkewForCentre (skewCentre);
-        return std::make_unique<APF> (id (pidStr), name, range, def,
+        return std::make_unique<APF> (pidFor (pidStr), name, range, def,
                                       Attrs().withLabel (unit)
                                           .withStringFromValueFunction (
                                               [unit, decimals] (float v, int)
@@ -88,6 +91,10 @@ juce::StringArray sirenPitchNames()  { juce::StringArray s; for (const auto& d :
 juce::StringArray rangeNames()       { juce::StringArray s; for (const auto& d : kRanges) s.add (d.name); return s; }
 juce::StringArray earNames()         { return { "Fast", "Normal", "Steady" }; }
 juce::StringArray mapModeNames()     { return { "Learn + Use", "Live Only", "Locked" }; }
+juce::StringArray pulseRateNames()   { return { "1/8", "1/16", "1/16 T", "1/32" }; }
+juce::StringArray throwTimeNames()   { return { "1/16", "1/8 T", "1/8", "1/8 D", "1/4", "1/4 D", "1/2" }; }
+juce::StringArray throwWordNames()   { return { "1/16", "1/8", "1/4" }; }
+juce::StringArray underOctaveNames() { return { "1 Octave Down", "2 Octaves Down" }; }
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
@@ -96,7 +103,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
     auto semis = [] (const juce::String& pidStr, const juce::String& name, float lo, float hi, float def)
     {
-        return std::make_unique<APF> (id (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
+        return std::make_unique<APF> (pidFor (pidStr), name, juce::NormalisableRange<float> (lo, hi, 0.1f), def,
                                       Attrs().withLabel ("st")
                                           .withStringFromValueFunction ([] (float v, int) { return (v > 0.05f ? "+" : "") + num (v, 1) + " st"; })
                                           .withValueFromStringFunction (parse));
@@ -186,6 +193,42 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     stack->addChild (percent (pid::stackGlue, "Glue", d.stackGlue * 100.0f));
     stack->addChild (percent (pid::stackWidth, "Width", d.stackWidth * 100.0f, 200.0f));
     layout.add (std::move (stack));
+
+    // --- 1.2.0 (appended; every one off by default: a 1.1 session sounds the same) ---
+    newIn12 = true;
+    auto under = std::make_unique<Group> ("undertone", "Undertone", "|");
+    under->addChild (percent (pid::underLevel, "Undertone", d.underLevel * 100.0f));
+    under->addChild (choice (pid::underOctave, "Undertone Octave", underOctaveNames(), d.underOctaves - 1));
+    under->addChild (semis (pid::underFormant, "Undertone Formant", -12.0f, 12.0f, d.underFormant));
+    under->addChild (percent (pid::throwSend (4), "Undertone Throw", d.throwSend[4] * 100.0f));
+    layout.add (std::move (under));
+
+    auto pulse = std::make_unique<Group> ("pulse", "Pulse", "|");
+    pulse->addChild (toggle (pid::pulseOn, "Pulse", d.pulseOn));
+    pulse->addChild (choice (pid::pulseRate, "Pulse Rate", pulseRateNames(), d.pulseRate));
+    pulse->addChild (percent (pid::pulseSwing, "Pulse Swing", d.pulseSwing * 100.0f));
+    pulse->addChild (ranged (pid::pulseSmooth, "Pulse Smooth", 1.0f, 60.0f, d.pulseSmoothMs, "ms", 10.0f, 1, 0.1f));
+    pulse->addChild (percent (pid::pulseDepth, "Pulse Depth", d.pulseDepth * 100.0f));
+    layout.add (std::move (pulse));
+
+    auto hold = std::make_unique<Group> ("hold", "Hold", "|");
+    hold->addChild (toggle (pid::hold, "Hold", d.hold));
+    hold->addChild (percent (pid::holdLevel, "Hold Level", d.holdLevel * 100.0f, 150.0f));
+    layout.add (std::move (hold));
+
+    auto thr = std::make_unique<Group> ("throws", "Throws", "|");
+    thr->addChild (percent (pid::throwLevel, "Throw", d.throwLevel * 100.0f));
+    thr->addChild (toggle (pid::throwAuto, "Throw Auto", d.throwAuto));
+    thr->addChild (choice (pid::throwTime, "Throw Time", throwTimeNames(), d.throwTime));
+    thr->addChild (percent (pid::throwFeedback, "Throw Feedback", d.throwFeedback * 100.0f, 90.0f));
+    thr->addChild (percent (pid::throwTone, "Throw Tone", d.throwTone * 100.0f));
+    thr->addChild (toggle (pid::throwPing, "Throw Ping-Pong", d.throwPingPong));
+    thr->addChild (choice (pid::throwWord, "Throw Word", throwWordNames(), d.throwWord));
+    for (int v = 0; v < kNumHarmonies; ++v)
+        thr->addChild (percent (pid::throwSend (v), "Voice " + juce::String (v + 1) + " Throw", d.throwSend[(size_t) v] * 100.0f));
+    thr->addChild (toggle (pid::throwNow, "Throw Now", false));
+    layout.add (std::move (thr));
+    newIn12 = false;
 
     return layout;
 }

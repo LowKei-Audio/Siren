@@ -242,3 +242,25 @@ Drums fail both: as the 341 ms window slides over a short hit, its peak rises an
 
 **Considered and dropped:** a second pitch tracker for polyphonic input (a harmonizer follows one line; chords will always give it a single, sometimes changing, note), and a longer bridge (80 ms cut the chops further but lets harmonies hum longer into consonants).
 
+
+## 13. 1.2.0: Motion
+
+**Scope** (chosen by Carlito): Pulse step gate, Undertone bass voice, Echo Throws, Hold (freeze), a preset pack, the deep-vibrato chord fix, smooth voice leading, per-voice outputs. UI: a second Pro page (VOICES / MOTION), a Pulse lane per voice (5 × 16), Hold as a latching button plus MIDI, outputs for the voices and layers with the main output left as the mix, a compact strip in the Easy view, Throws automatic at phrase ends plus a button.
+
+**Rule kept: an old session sounds the same.** Every feature starts off. The stack is still summed exactly as in 1.1; per-voice group sums are kept beside it and a feature subtracts a group from the stack only while it is active (Pulse on, Hold above 0, an output routed). The Undertone is appended after the 1.1 voices, so the drift and humanize seeds of the old voices do not move. 23 parameters are appended after the 59 of 1.1 (82 in all). The 31 1.1 presets render bit for bit as in 1.1.2, through the sidechain and through Siren Link. The 8 new presets come after them, so a host's saved program numbers still point at the same presets.
+
+**Pulse.** 5 lanes (Voice 1 to 4, Undertone) × 16 steps, each 0 to 1. Rates of 2, 4, 6 or 8 steps per beat; Swing delays odd steps by up to a third of a step; a one-pole Smooth (1 to 60 ms) and Depth. The position is the host's ppq **minus Siren's latency**, so the gate lands on the beat the listener hears, not the one being processed. With the transport stopped it free-runs at the last tempo (the shared TransportClock), so it can be auditioned. Measured: 86 dB between an open and a closed step, Depth 0 bit-exact, swing shifts the second step, results independent of the block size within the host's ppq rounding.
+
+**Hold.** A 1.5 s ring of the stack; on engage the loudest 400 ms is captured and played by four 90 ms Hann grains at random positions (normalised for equal power), with an 80 ms fade in and out. The lead keeps going on top. The parameter latches; MIDI C0 toggles it from the message thread so hosts record it like a click. Presets never change it (a performance control, like THROW).
+
+**Undertone.** HarmonyBrain::undertone: the chord root (Beat, MIDI Chord), the lowest held note (MIDI Notes), the key's tonic (Key), the base note otherwise, placed 9 semitones below to 2 above the lead minus 12 or 24. It glides and gates like a harmony.
+
+**Throws.** A phrase detector (voiced for at least 200 ms, then unvoiced for 90 ms) or THROW / MIDI D0 copies the last 1/16, 1/8 or 1/4 beat of the stack sends into an 8 s delay at the chosen time, with feedback through a 1.5 to 12 kHz low-pass and a 180 Hz high-pass, optionally ping-pong. Measured: the echo arrives at the quarter note with nothing before it; the second repeat is 7 dB lower at 45% feedback.
+
+**Per-voice outputs.** Seven optional output buses (Voice 1 to 4, Undertone, Double, Siren), off by default, mono or stereo. With Multi-Out on, each enabled bus gets its group after Wet, Output and the sound-change fade, delayed by the Heat Shield's lookahead so it lines up with the main out, and the group is removed from the main mix. Measured: main + Voice 1 output = the full mix (residual 0.1%).
+
+**Deep vibrato (the chord listener).** 1.1.2 lost the chord on deep vibrato pads: ±50 cents was right 9% of the time, ±60 cents never. Cause: a deep vibrato smears each partial into a pair of peaks about a semitone apart that straddle the tuning grid and swap from frame to frame, so the chroma sees two neighbouring notes. **Fix:** each frame scores the share of peak energy in such straddling pairs; above 0.14 (off below 0.07) the listener switches to a vibrato mode that freezes the tuning (restoring the last clean tuning) and reads notes from a 10-cent histogram smoothed over ±15 bins by its summits. Measured: ±30, ±50 and ±60 cents all 100% right, tuning stays at 0; ±80 cents 72% (was 0%); ±100 cents is still beyond it. **Note:** part of the old design note's "known limit" was the test signal, whose vibrato was not phase-integrated; the DSP tests now integrate it.
+
+**Smooth voice leading: built, measured, dropped.** The idea: pick each harmony's chord tone to move the least from its last note. Over 64 chord changes it moved the voices 1090 semitones against 1034 without it, and on progressions with a held lead it chose the same notes. Siren's harmonies are already intervals from the lead, so they inherit the lead's smooth line; minimising motion fights that and pulls voices off their arrangement. The parameter, code and test were removed before release.
+
+**Considered and dropped:** a separate output for the Pulse-gated stack (the per-voice outputs already carry the gated voices), and freezing the lead with Hold (it would no longer follow the singer).

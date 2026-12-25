@@ -14,6 +14,7 @@ void VoiceEngine::prepare (double sampleRate)
     accL.assign ((size_t) r, 0.0f);
     accR.assign ((size_t) r, 0.0f);
     accS.assign ((size_t) r, 0.0f);
+    for (int g = 0; g < kNumGroups; ++g) { accGL[(size_t) g].assign ((size_t) r, 0.0f); accGR[(size_t) g].assign ((size_t) r, 0.0f); }
     bridgeSamples = (std::int64_t) std::lround (fs * kBridgeMs * 0.001);
     minRise = (float) (fs * kMinRiseMs * 0.001);
     envAttack = 1.0f - std::exp (-1.0f / (0.004f * (float) fs));
@@ -32,6 +33,11 @@ void VoiceEngine::reset() noexcept
     std::fill (accL.begin(), accL.end(), 0.0f);
     std::fill (accR.begin(), accR.end(), 0.0f);
     std::fill (accS.begin(), accS.end(), 0.0f);
+    for (int g = 0; g < kNumGroups; ++g)
+    {
+        std::fill (accGL[(size_t) g].begin(), accGL[(size_t) g].end(), 0.0f);
+        std::fill (accGR[(size_t) g].begin(), accGR[(size_t) g].end(), 0.0f);
+    }
     n = 0;
     track.fill ({});
     lastTrackK = -1;
@@ -56,7 +62,10 @@ void VoiceEngine::reset() noexcept
         }
     voices[(size_t) kDoubleA].kind = voices[(size_t) kDoubleA + 1].kind = DoubleKind;
     voices[(size_t) kSirenVoice].kind = SirenKind;
+    voices[(size_t) kUnderVoice].kind = UnderKind;
     target.fill (-1);
+    underOffset = underGate = 0.0f;
+    underTarget = -1;
     offset.fill (0.0f);
     gate.fill (0.0f);
     leadNote = -1;
@@ -233,6 +242,7 @@ void VoiceEngine::control() noexcept
 
         std::array<VoiceRequest, kNumHarmonies> req = params.request;
         HarmonyBrain::choose (leadNote, ctx, req, target);
+        underTarget = params.underLevel > 0.0f ? HarmonyBrain::undertone (leadNote, ctx, params.underOctaves) : -1;
     }
 
     // Each harmony's interval from the lead note: glides to a new note, but a voice
@@ -250,12 +260,24 @@ void VoiceEngine::control() noexcept
         if (std::abs (want - offset[(size_t) h]) < 1.0e-4f) offset[(size_t) h] = want;
     }
 
+    // 1.2.0: the Undertone glides like the harmonies (and enters on its note).
+    {
+        const bool on = params.underLevel > 0.0f && underTarget >= 0 && leadNote >= 0;
+        const float want = on ? (float) (underTarget - leadNote) : underOffset;
+        const float g = on ? 1.0f : 0.0f;
+        underGate = snap ? g : underGate + (g - underGate) * gateGlide;
+        if (snap || underGate < 0.05f) underOffset = want;
+        else underOffset += glide * (want - underOffset);
+        if (std::abs (want - underOffset) < 1.0e-4f) underOffset = want;
+    }
+
     // Write the decision for this bucket (voices read it at their own source time).
     {
         const std::int64_t bucket = std::max<std::int64_t> (0, tOut) / kGrid;
         Decision d;
         d.corr = corr;
         d.offset = offset;
+        d.under = underOffset;
         for (std::int64_t b = std::max (lastBucket + 1, bucket - kHist + 2); b <= bucket; ++b)
             hist[(size_t) (b & (kHist - 1))] = d;
         lastBucket = std::max (lastBucket, bucket);
@@ -330,6 +352,23 @@ void VoiceEngine::control() noexcept
         view.sirenPitch = pitch + params.sirenSemis + wob;
     }
 
+    // 1.2.0: the Undertone: one low voice, centred, a touch behind the lead (it keeps no
+    // consonants: a bass part sings the vowel).
+    {
+        auto& v = voices[(size_t) kUnderVoice];
+        const float d = advanceDrift (kUnderDrift, dt, 0.5f);
+        v.extra = 0.06f * hum * d;
+        v.delay = (float) fs * 0.001f * (6.0f + 10.0f * hum * (0.5f + 0.5f * d));
+        v.targetLevel = std::max (0.0f, params.underLevel * underGate);
+        v.active = v.targetLevel > 0.0f;
+        v.unvoiced = 0.0f;
+        setFormant (v, params.underFormantSemis + params.characterSemis);
+        setPan (v, 0.0f);
+        view.underPitch = pitch + underOffset + params.tightness * corr;
+        view.underLevel = params.underLevel * underGate;
+        view.underNote = underGate > 0.1f ? underTarget : -1;
+    }
+
     if (snap)
     {
         for (auto& v : voices) v.level = v.targetLevel;
@@ -344,7 +383,8 @@ void VoiceEngine::control() noexcept
 }
 
 // ------------------------------------------------------------------------------------ audio
-void VoiceEngine::process (const float* input, float* stackL, float* stackR, float* siren, float* dryOut, int count) noexcept
+void VoiceEngine::process (const float* input, float* stackL, float* stackR, float* siren, float* dryOut, int count,
+                           const GroupOut* groups) noexcept
 {
     for (int i = 0; i < count; ++i)
     {
@@ -370,6 +410,15 @@ void VoiceEngine::process (const float* input, float* stackL, float* stackR, flo
         stackR[i] = accR[k];
         siren[i] = accS[k];
         accL[k] = accR[k] = accS[k] = 0.0f;
+        for (int g = 0; g < kNumGroups; ++g)
+        {
+            if (groups != nullptr)
+            {
+                groups->l[(size_t) g][i] = accGL[(size_t) g][k];
+                groups->r[(size_t) g][i] = accGR[(size_t) g][k];
+            }
+            accGL[(size_t) g][k] = accGR[(size_t) g][k] = 0.0f;
+        }
         dryOut[i] = t >= 0 ? in[k] : 0.0f;
     }
 }
@@ -387,6 +436,8 @@ void VoiceEngine::emitGrains (Voice& v, std::int64_t t) noexcept
         float shift = v.extra;
         if (v.kind == HarmonyKind)
             shift += dec.offset[(size_t) v.harmony] + params.tightness * dec.corr;
+        else if (v.kind == UnderKind)
+            shift += dec.under + params.tightness * dec.corr;
 
         const auto* m = pickMark (srcTime);
         const float P = m != nullptr ? m->period : lastVoicedPeriod;
@@ -427,7 +478,16 @@ void VoiceEngine::writeGrain (const Mark& m, const Voice& v, float hOut, float g
         const float y = gain * w * sampleAt ((double) m.pos + (double) (j * v.formant));
         const size_t idx = (size_t) (k & mask);
         if (v.kind == SirenKind) accS[idx] += y;
-        else { accL[idx] += y * v.panL; accR[idx] += y * v.panR; }
+        else
+        {
+            const float yl = y * v.panL, yr = y * v.panR;
+            accL[idx] += yl;
+            accR[idx] += yr;
+            // 1.2.0: the same grain, by voice (the stack itself is summed exactly as in 1.1).
+            const int g = v.kind == HarmonyKind ? v.harmony : v.kind == UnderKind ? kGroupUnder : kGroupDouble;
+            accGL[(size_t) g][idx] += yl;
+            accGR[(size_t) g][idx] += yr;
+        }
     }
 }
 

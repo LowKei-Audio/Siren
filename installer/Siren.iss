@@ -1,11 +1,11 @@
 ; Siren Windows installer (Inno Setup 6).
-; Built by CI: iscc /DAppVersion=1.1.2 /DBuildDir=..\build installer\Siren.iss
+; Built by CI: iscc /DAppVersion=1.2.0 /DBuildDir=..\build installer\Siren.iss
 ; Installs the VST3 and CLAP plug-ins (Siren, and from 1.1.0 its companion Siren Link)
 ; to the standard shared folders (every DAW scans them) and, optionally, the standalone
 ; app with a Start menu shortcut.
 
 #ifndef AppVersion
-  #define AppVersion "1.1.2"
+  #define AppVersion "1.2.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\build"
